@@ -1,0 +1,207 @@
+"""Build a signed Pages feed from the stable APK releases approved in its bootstrap."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import catalog_format as catalog
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MAX_APK = 256 * 1024 * 1024
+PUBLIC_KEY = "catalog/publisher.pub"
+
+
+def apk_metadata(apk, tools):
+    def output(name, *args):
+        return subprocess.check_output([tools / name, *args, apk], text=True, timeout=90)
+
+    certs = output("apksigner", "verify", "--verbose", "--print-certs")
+    fingerprints = set(re.findall(r"^.*Signer(?: #\d+)?:? certificate SHA-256 digest: ([a-fA-F0-9]{64})$", certs, re.M | re.I))
+    if len(fingerprints) != 1:
+        raise ValueError("expected one verified APK signing certificate")
+    badging = output("aapt2", "dump", "badging")
+    package = next((line for line in badging.splitlines() if line.startswith("package: ")), "")
+    fields = dict(re.findall(r"(\w+)='([^']*)'", package))
+    sdk = re.search(r"^(?:minSdkVersion|sdkVersion):'(\d+)'", badging, re.M)
+    if not sdk or not {"name", "versionCode", "versionName"} <= fields.keys() or "split" in fields:
+        raise ValueError("expected a standalone APK with package and version information")
+    version = int(fields["versionCode"]) | (int(fields.get("versionCodeMajor", "0")) << 32)
+    with apk.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return dict(id=fields["name"], versionCode=version, versionName=fields["versionName"],
+                minSdk=int(sdk[1]), sha256=digest, signerSha256=fingerprints.pop().lower())
+
+
+def release_path(entry):
+    match = catalog.RELEASE_URL.fullmatch(entry["url"])
+    if not match:
+        raise ValueError("invalid GitHub release URL")
+    return match.groups()
+
+
+def source_patterns(seed):
+    owner, repo, tag, filename = release_path(seed)
+    version = seed["versionName"]
+    if tag.count(version) != 1 or filename.count(version) != 1:
+        raise ValueError(f"cannot identify version in release path for {seed['id']}")
+    head, tail = tag.split(version)
+    tag_pattern = re.compile(re.escape(head) + r"([a-zA-Z0-9_.~-]+)" + re.escape(tail))
+    return owner, repo, tag_pattern, filename.split(version)
+
+
+def candidates(seed, previous, releases):
+    owner, repo, tags, (prefix, suffix) = source_patterns(seed)
+    previous_tag = release_path(previous)[2]
+    for release in releases:
+        if release["draft"] or release["prerelease"]:
+            continue
+        tag = release["tag_name"]
+        version = tags.fullmatch(tag)
+        if not version:
+            continue
+        name = prefix + version[1] + suffix
+        asset = next((a for a in release["assets"] if a["name"] == name and a["state"] == "uploaded"), None)
+        if asset:
+            url = f"https://github.com/{owner}/{repo}/releases/download/{tag}/{name}"
+            if asset["browser_download_url"] != url or not 0 < asset["size"] <= MAX_APK:
+                raise ValueError(f"invalid GitHub release asset for {seed['id']}")
+            yield version[1], url, asset
+        if tag == previous_tag:
+            if not asset:
+                raise ValueError(f"published release asset missing for {seed['id']}")
+            return
+    raise ValueError(f"published release missing on GitHub for {seed['id']}")
+
+
+def update_entry(seed, previous, releases, tools):
+    best = {**previous, "name": seed["name"], "summary": seed["summary"]}
+    if previous["signerSha256"] != seed["signerSha256"] or release_path(previous)[:2] != release_path(seed)[:2]:
+        raise ValueError(f"publisher or source repository changed for {seed['id']}")
+    for version, url, asset in candidates(seed, previous, releases):
+        expected = asset.get("digest")
+        if expected and not re.fullmatch(r"sha256:[0-9a-f]{64}", expected):
+            raise ValueError("unsupported asset digest")
+        if url == previous["url"] and expected == "sha256:" + previous["sha256"]:
+            continue
+        with tempfile.TemporaryDirectory() as directory:
+            apk = Path(directory) / "release.apk"
+            subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "2",
+                            "--proto", "=https", "--proto-redir", "=https", "--max-time", "180",
+                            "--max-filesize", str(MAX_APK), "--output", str(apk), url], check=True)
+            if apk.stat().st_size != asset["size"]:
+                raise ValueError("truncated APK download")
+            found = apk_metadata(apk, tools)
+        if expected and "sha256:" + found["sha256"] != expected:
+            raise ValueError("APK digest differs from GitHub")
+        if (found["id"], found["signerSha256"], found["versionName"]) != (seed["id"], seed["signerSha256"], version):
+            raise ValueError(f"unexpected APK identity for {url}")
+        if url == previous["url"] and found["sha256"] != previous["sha256"]:
+            raise ValueError(f"published APK replaced at {url}")
+        if found["versionCode"] == best["versionCode"] and found["sha256"] != best["sha256"]:
+            raise ValueError(f"conflicting APKs with the same version code for {seed['id']}")
+        if found["versionCode"] > best["versionCode"]:
+            best = {**best, **found, "url": url}
+    return best
+
+
+def baseline(url, public, bootstrap, initialize):
+    request = Request(url + "?check=" + str(time.time_ns()), headers={"Cache-Control": "no-cache"})
+    try:
+        with urlopen(request, timeout=30) as response:
+            data = response.read(catalog.LIMIT + 1)
+    except HTTPError as error:
+        if initialize and error.code == 404:
+            return bootstrap, False
+        raise
+    if len(data) > catalog.LIMIT:
+        raise ValueError("live catalog exceeds size limit")
+    live = catalog.verified(data, public)
+    if live["revision"] == bootstrap["revision"] and live != bootstrap:
+        raise ValueError("live catalog conflicts with the signed bootstrap")
+    return live, True
+
+
+def discover(args):
+    public = ROOT / PUBLIC_KEY
+    signed_seed = catalog.read_bounded(ROOT / "catalog/catalog.json")
+    seed = catalog.verified(signed_seed, public)
+    live, deployed = baseline((ROOT / "catalog/url.txt").read_text().strip(), public, seed, args.initialize)
+    installed = {entry["id"]: entry for entry in live["apps"]}
+    repos = {}
+    entries = []
+    for app in seed["apps"]:
+        owner, repo, _, _ = release_path(app)
+        endpoint = f"repos/{owner}/{repo}/releases?per_page=100"
+        if endpoint not in repos:
+            pages = json.loads(subprocess.check_output([args.gh, "api", "--paginate", "--slurp", endpoint], timeout=120))
+            repos[endpoint] = sorted((release for page in pages for release in page),
+                                     key=lambda release: release.get("published_at") or "", reverse=True)
+        entries.append(update_entry(app, installed.get(app["id"], app), repos[endpoint], args.build_tools))
+    if deployed and entries == live["apps"] and live["revision"] >= seed["revision"]:
+        print(f"Catalog revision {live['revision']} is current.")
+        return
+    revision = max(int(time.time()), live["revision"] + 1, seed["revision"] + 1)
+    if not deployed and entries == seed["apps"]:
+        revision = seed["revision"]
+        # Clients compare the exact payload when two envelopes carry the same revision.
+        payload = catalog.decode64(catalog.parse(signed_seed)["payload"], "bootstrap payload")
+    else:
+        payload = catalog.encode(catalog.validate_catalog({"schema": 1, "revision": revision, "apps": entries}))
+    if args.output:
+        catalog.write_output(args.output, payload)
+    else:
+        # A single base64 value crosses jobs. APK inspection has no access to the signing secret.
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("payload=" + catalog.b64(payload), file=output)
+    print(f"Prepared revision {revision} with {len(entries)} listings.")
+
+
+def sign(args):
+    public = ROOT / PUBLIC_KEY
+    payload = catalog.decode64(os.environ["CATALOG_PAYLOAD"], "candidate catalog")
+    proposed = catalog.validate_catalog(catalog.parse(payload))
+    seeds = catalog.verified(catalog.read_bounded(ROOT / "catalog/catalog.json"), public)["apps"]
+    if [a["id"] for a in proposed["apps"]] != [a["id"] for a in seeds]:
+        raise ValueError("candidate listing set differs from approved apps")
+    for app, seed in zip(proposed["apps"], seeds):
+        owner, repo, tags, (prefix, suffix) = source_patterns(seed)
+        aowner, arepo, tag, filename = release_path(app)
+        match = tags.fullmatch(tag)
+        if ((aowner, arepo) != (owner, repo) or not match or app["versionName"] != match[1]
+                or filename != prefix + match[1] + suffix or app["versionCode"] < seed["versionCode"]
+                or any(app[k] != seed[k] for k in ("name", "summary", "signerSha256"))):
+            raise ValueError(f"candidate outside approved source for {app['id']}")
+    with tempfile.TemporaryDirectory() as directory:
+        key = Path(directory) / "catalog.key"
+        key.write_text(os.environ.pop("CATALOG_SIGNING_KEY"))
+        key.chmod(0o600)
+        if catalog.public_der(key, private=True) != catalog.public_der(public):
+            raise ValueError("catalog signing key differs from the pinned public key")
+        signature = catalog.openssl("dgst", "-sha256", "-sign", key, data=payload)
+    envelope = catalog.encode({"payload": catalog.b64(payload), "signature": catalog.b64(signature)})
+    catalog.verified(envelope, public)
+    catalog.write_output(args.out, envelope)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True)
+    d = commands.add_parser("discover")
+    d.add_argument("--initialize", action="store_true", help="accept a missing Pages feed on the first deployment")
+    d.add_argument("--build-tools", type=Path, required=True)
+    d.add_argument("--gh", default="gh")
+    d.add_argument("--output", type=Path)
+    d.set_defaults(run=discover)
+    s = commands.add_parser("sign")
+    s.add_argument("--out", type=Path, required=True)
+    s.set_defaults(run=sign)
+    options = parser.parse_args()
+    options.run(options)

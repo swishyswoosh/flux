@@ -1,0 +1,78 @@
+name: Publish Android catalog
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      initialize:
+        description: Allow the first deployment when the catalog URL returns 404
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      payload: ${{ steps.releases.outputs.payload }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INITIALIZE: ${{ inputs.initialize }}
+        run: |
+          set -eu
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [ ! -x "$tools/apksigner" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          fi
+          args=()
+          if [ "$INITIALIZE" = true ]; then args+=(--initialize); fi
+          python3 tools/releases.py discover --build-tools "$tools" "${args[@]}"
+
+  sign:
+    needs: discover
+    if: needs.discover.outputs.payload != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          CATALOG_PAYLOAD: ${{ needs.discover.outputs.payload }}
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: |
+          mkdir "$RUNNER_TEMP/feed"
+          python3 tools/releases.py sign --out "$RUNNER_TEMP/feed/catalog.json"
+          chmod 644 "$RUNNER_TEMP/feed/catalog.json"
+          printf '%s\n' '<!doctype html><meta charset="utf-8"><title>catalog.json</title><meta http-equiv="refresh" content="0;url=./catalog.json"><a href="./catalog.json">catalog.json</a>' > "$RUNNER_TEMP/feed/index.html"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/feed
+
+  deploy:
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
