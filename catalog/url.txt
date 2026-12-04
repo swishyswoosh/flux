@@ -1,1 +1,1 @@
-https://swishyswoosh.github.io/android-store/catalog.json
+https://swishyswoosh.github.io/flux/catalog.json
