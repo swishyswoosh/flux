@@ -119,21 +119,21 @@ def baseline(url, public, bootstrap, initialize):
             data = response.read(catalog.LIMIT + 1)
     except HTTPError as error:
         if initialize and error.code == 404:
-            return bootstrap, False
+            return bootstrap, None
         raise
     if len(data) > catalog.LIMIT:
         raise ValueError("live catalog exceeds size limit")
     live = catalog.verified(data, public)
     if live["revision"] == bootstrap["revision"] and live != bootstrap:
         raise ValueError("live catalog conflicts with the signed bootstrap")
-    return live, True
+    return live, data
 
 
 def discover(args):
     public = ROOT / PUBLIC_KEY
     signed_seed = catalog.read_bounded(ROOT / "catalog/catalog.json")
     seed = catalog.verified(signed_seed, public)
-    live, deployed = baseline((ROOT / "catalog/url.txt").read_text().strip(), public, seed, args.initialize)
+    live, live_envelope = baseline((ROOT / "catalog/url.txt").read_text().strip(), public, seed, args.initialize)
     installed = {entry["id"]: entry for entry in live["apps"]}
     repos = {}
     entries = []
@@ -145,11 +145,14 @@ def discover(args):
             repos[endpoint] = sorted((release for page in pages for release in page),
                                      key=lambda release: release.get("published_at") or "", reverse=True)
         entries.append(update_entry(app, installed.get(app["id"], app), repos[endpoint], args.build_tools))
-    if deployed and entries == live["apps"] and live["revision"] >= seed["revision"]:
+    if live_envelope is not None and entries == live["apps"] and live["revision"] >= seed["revision"]:
+        if args.refresh_page:
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                print("signed_catalog=" + catalog.b64(live_envelope), file=output)
         print(f"Catalog revision {live['revision']} is current.")
         return
     revision = max(int(time.time()), live["revision"] + 1, seed["revision"] + 1)
-    if not deployed and entries == seed["apps"]:
+    if live_envelope is None and entries == seed["apps"]:
         revision = seed["revision"]
         # Clients compare the exact payload when two envelopes carry the same revision.
         payload = catalog.decode64(catalog.parse(signed_seed)["payload"], "bootstrap payload")
@@ -196,6 +199,7 @@ if __name__ == "__main__":
     commands = parser.add_subparsers(required=True)
     d = commands.add_parser("discover")
     d.add_argument("--initialize", action="store_true", help="accept a missing Pages feed on the first deployment")
+    d.add_argument("--refresh-page", action="store_true", help="publish the page when the catalog is current")
     d.add_argument("--build-tools", type=Path, required=True)
     d.add_argument("--gh", default="gh")
     d.add_argument("--output", type=Path)
