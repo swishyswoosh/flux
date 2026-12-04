@@ -167,21 +167,72 @@ def discover(args):
     print(f"Prepared revision {revision} with {len(entries)} listings.")
 
 
+FLUX_SIGNER = "dbb4c1a8851c313d93719bb9baf2c1dfbacdcac06f7ee6611b6cb9c06259376a"
+FLUX_RELEASES = "https://github.com/swishyswoosh/flux/releases/download/"
+
+
+def validate_self(doc):
+    catalog.validate_catalog(doc)
+    if len(doc["apps"]) != 1:
+        raise ValueError("expected one Flux release")
+    app = doc["apps"][0]
+    version = app["versionName"]
+    if (app["id"] != "app.flux" or app["signerSha256"] != FLUX_SIGNER
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+            or app["url"] != f"{FLUX_RELEASES}v{version}/flux.apk"
+            or doc["revision"] != app["versionCode"]):
+        raise ValueError("unexpected Flux release identity or version")
+
+
+def discover_self(args):
+    release = json.loads(subprocess.check_output(
+        ["gh", "api", "repos/swishyswoosh/flux/releases/latest"], timeout=60))
+    tag = release["tag_name"]
+    if release["draft"] or release["prerelease"] or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        raise ValueError("expected a stable Flux release")
+    asset, = [a for a in release["assets"] if a["name"] == "flux.apk" and a["state"] == "uploaded"]
+    url = f"{FLUX_RELEASES}{tag}/flux.apk"
+    if asset["browser_download_url"] != url or not 0 < asset["size"] <= MAX_APK:
+        raise ValueError("invalid Flux release asset")
+    with tempfile.TemporaryDirectory() as directory:
+        apk = Path(directory) / "flux.apk"
+        subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "2",
+                        "--proto", "=https", "--proto-redir", "=https", "--max-time", "180",
+                        "--max-filesize", str(MAX_APK), "--output", str(apk), url], check=True)
+        entry = apk_metadata(apk, args.build_tools)
+        if apk.stat().st_size != asset["size"] or asset["digest"] != "sha256:" + entry["sha256"]:
+            raise ValueError("Flux download differs from the release asset")
+    entry.update(name="Flux", summary="Flux store update.", url=url)
+    doc = dict(schema=1, revision=entry["versionCode"], apps=[entry])
+    validate_self(doc)
+    url = (ROOT / "catalog/url.txt").read_text().strip().rsplit("/", 1)[0] + "/flux-update.json"
+    live, envelope = baseline(url, ROOT / PUBLIC_KEY, doc, True)
+    validate_self(live)
+    if live["revision"] > doc["revision"]:
+        raise ValueError("latest release is older than the published Flux update")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print("self_changed=" + str(envelope is None or doc != live).lower(), file=output)
+        print("self_payload=" + catalog.b64(catalog.encode(doc)), file=output)
+
+
 def sign(args):
     public = ROOT / PUBLIC_KEY
     payload = catalog.decode64(os.environ["CATALOG_PAYLOAD"], "candidate catalog")
     proposed = catalog.validate_catalog(catalog.parse(payload))
-    seeds = catalog.verified(catalog.read_bounded(ROOT / "catalog/catalog.json"), public)["apps"]
-    if [a["id"] for a in proposed["apps"]] != [a["id"] for a in seeds]:
-        raise ValueError("candidate listing set differs from approved apps")
-    for app, seed in zip(proposed["apps"], seeds):
-        owner, repo, tags, (prefix, suffix) = source_patterns(seed)
-        aowner, arepo, tag, filename = release_path(app)
-        match = tags.fullmatch(tag)
-        if ((aowner, arepo) != (owner, repo) or not match or app["versionName"] != match[1]
-                or filename != prefix + match[1] + suffix or app["versionCode"] < seed["versionCode"]
-                or any(app[k] != seed[k] for k in ("name", "summary", "signerSha256"))):
-            raise ValueError(f"candidate outside approved source for {app['id']}")
+    if args.self_update:
+        validate_self(proposed)
+    else:
+        seeds = catalog.verified(catalog.read_bounded(ROOT / "catalog/catalog.json"), public)["apps"]
+        if [a["id"] for a in proposed["apps"]] != [a["id"] for a in seeds]:
+            raise ValueError("candidate listing set differs from approved apps")
+        for app, seed in zip(proposed["apps"], seeds):
+            owner, repo, tags, (prefix, suffix) = source_patterns(seed)
+            aowner, arepo, tag, filename = release_path(app)
+            match = tags.fullmatch(tag)
+            if ((aowner, arepo) != (owner, repo) or not match or app["versionName"] != match[1]
+                    or filename != prefix + match[1] + suffix or app["versionCode"] < seed["versionCode"]
+                    or any(app[k] != seed[k] for k in ("name", "summary", "signerSha256"))):
+                raise ValueError(f"candidate outside approved source for {app['id']}")
     with tempfile.TemporaryDirectory() as directory:
         key = Path(directory) / "catalog.key"
         key.write_text(os.environ.pop("CATALOG_SIGNING_KEY"))
@@ -204,7 +255,11 @@ if __name__ == "__main__":
     d.add_argument("--gh", default="gh")
     d.add_argument("--output", type=Path)
     d.set_defaults(run=discover)
+    f = commands.add_parser("discover-self")
+    f.add_argument("--build-tools", type=Path, required=True)
+    f.set_defaults(run=discover_self)
     s = commands.add_parser("sign")
+    s.add_argument("--self-update", action="store_true")
     s.add_argument("--out", type=Path, required=True)
     s.set_defaults(run=sign)
     options = parser.parse_args()
