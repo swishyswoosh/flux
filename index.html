@@ -6,10 +6,15 @@
 <link rel="stylesheet" href="./store.css">
 
 <main>
-<header><a class="brand" href="./index.html"><svg aria-hidden="true" viewBox="0 0 48 48"><rect x="2" y="2" width="44" height="44" rx="6" fill="#184b42"/><path fill="#f5f2df" d="M12 11h25l-3 6H19v5h13l-3 6H19v9h-7z"/></svg>Flux Apps</a></header>
-<section class="hero"><h1>Flux Apps</h1><p>Browse the catalog, install apps, and manage their updates.</p>
+<header><a class="brand" href="./index.html"><svg aria-hidden="true" viewBox="0 0 48 48"><rect x="2" y="2" width="44" height="44" rx="6" fill="#184b42"/><path fill="#f5f2df" d="M12 11h25l-3 6H19v5h13l-3 6H19v9h-7z"/></svg>Flux Apps</a><nav aria-label="Main navigation"><a href="./docs.html">Docs</a><a href="./about.html">About</a></nav></header>
+<section class="hero"><div><h1>Flux Apps</h1><p>Browse the catalog, install apps, and manage their updates.</p>
 <div class="actions"><a class="download" href="./apps.html">Browse apps</a><a class="download secondary" href="https://github.com/swishyswoosh/flux/releases/latest/download/flux.apk">Download Flux</a></div>
-<small>Android 8.0 or later</small></section>
+<small>Android 8.0 or later</small></div>
+<figure><img src="./download-qr.png" width="180" height="180" alt="QR code for the Flux APK"><figcaption>Scan to download Flux</figcaption></figure></section>
+<form class="search" action="./apps.html" method="get" role="search">
+<label for="query">Search apps</label>
+<div><input type="search" id="query" name="q" placeholder="Name or description"><button type="submit">Search</button></div>
+</form>
 <section class="info"><div><h2>Installing Flux</h2><p>Open the downloaded APK. If Android asks for permission, allow your browser or file manager to install it.</p></div>
 <div><h2>App updates</h2><p>Flux checks for updates every 24 hours. To refresh the catalog at any time, tap <strong>Check for updates</strong>.</p></div></section>
 <footer><a href="./catalog.json">catalog.json</a></footer>
