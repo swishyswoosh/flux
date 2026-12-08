@@ -149,6 +149,14 @@ def discover(args):
     signed_seed = catalog.read_bounded(ROOT / "catalog/catalog.json")
     seed = catalog.verified(signed_seed, public)
     live, live_envelope = baseline((ROOT / "catalog/url.txt").read_text().strip(), public, seed, args.initialize)
+    if args.self_only:
+        if live_envelope is None or live["revision"] < seed["revision"]:
+            raise ValueError("expected a current signed app catalog")
+        if {app["id"] for app in live["apps"]} != {app["id"] for app in seed["apps"]}:
+            raise ValueError("live listing set differs from approved apps")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("signed_catalog=" + catalog.b64(live_envelope), file=output)
+        return
     installed = {entry["id"]: entry for entry in live["apps"]}
     repos = {}
     entries = []
@@ -264,6 +272,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(required=True)
     d = commands.add_parser("discover")
+    d.add_argument("--self-only", action="store_true", help="reuse the verified live catalog for a Flux release")
     d.add_argument("--initialize", action="store_true", help="accept a missing Pages feed on the first deployment")
     d.add_argument("--refresh-page", action="store_true", help="publish the page when the catalog is current")
     d.add_argument("--build-tools", type=Path, required=True)

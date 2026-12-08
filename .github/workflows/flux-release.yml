@@ -14,4 +14,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           BRANCH: ${{ github.event.repository.default_branch }}
-        run: gh workflow run pages.yml --repo "$REPOSITORY" --ref "$BRANCH" -f refresh_page=true
+        run: gh workflow run pages.yml --repo "$REPOSITORY" --ref "$BRANCH" -f self_only=true

@@ -6,6 +6,10 @@ on:
     paths: ["catalog/entries/*.md"]
   workflow_dispatch:
     inputs:
+      self_only:
+        description: Publish the Flux update with the current signed app catalog
+        type: boolean
+        default: false
       initialize:
         description: Allow the first deployment when the catalog URL returns 404
         type: boolean
@@ -48,11 +52,13 @@ jobs:
       - id: releases
         env:
           GH_TOKEN: ${{ github.token }}
+          SELF_ONLY: ${{ inputs.self_only }}
           INITIALIZE: ${{ inputs.initialize }}
           REFRESH_PAGE: ${{ inputs.refresh_page || steps.flux.outputs.self_changed == 'true' }}
         run: |
           tools="$ANDROID_HOME/build-tools/36.0.0"
           args=()
+          if [ "$SELF_ONLY" = true ]; then args+=(--self-only); fi
           if [ "$INITIALIZE" = true ]; then args+=(--initialize); fi
           if [ "$REFRESH_PAGE" = true ]; then args+=(--refresh-page); fi
           python3 tools/releases.py discover --build-tools "$tools" "${args[@]}"
