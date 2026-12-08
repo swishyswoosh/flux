@@ -1,6 +1,9 @@
 name: Publish Android catalog
 
 on:
+  push:
+    branches: [main]
+    paths: ["catalog/entries/*.md"]
   workflow_dispatch:
     inputs:
       initialize:

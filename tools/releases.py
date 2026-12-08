@@ -129,6 +129,21 @@ def baseline(url, public, bootstrap, initialize):
     return live, data
 
 
+def listing_sources(seeds):
+    directory = ROOT / "catalog/entries"
+    if {p.stem for p in directory.glob("*.md")} != {app["id"] for app in seeds}:
+        raise ValueError("Markdown listings must match the signed bootstrap package IDs")
+    for app in seeds:
+        lines = (directory / (app["id"] + ".md")).read_text(encoding="utf-8").splitlines()
+        if len(lines) < 3 or not lines[0].startswith("# ") or lines[1].strip():
+            raise ValueError(f"Expected a title, blank line and description for {app['id']}")
+        name = lines[0][2:].strip()
+        summary = " ".join(line.strip() for line in lines[2:] if line.strip())
+        if not name or not summary:
+            raise ValueError(f"Missing listing text for {app['id']}")
+        yield {**app, "name": name, "summary": summary}
+
+
 def discover(args):
     public = ROOT / PUBLIC_KEY
     signed_seed = catalog.read_bounded(ROOT / "catalog/catalog.json")
@@ -137,7 +152,7 @@ def discover(args):
     installed = {entry["id"]: entry for entry in live["apps"]}
     repos = {}
     entries = []
-    for app in seed["apps"]:
+    for app in listing_sources(seed["apps"]):
         owner, repo, _, _ = release_path(app)
         endpoint = f"repos/{owner}/{repo}/releases?per_page=100"
         if endpoint not in repos:
@@ -225,7 +240,7 @@ def sign(args):
         seeds = catalog.verified(catalog.read_bounded(ROOT / "catalog/catalog.json"), public)["apps"]
         if [a["id"] for a in proposed["apps"]] != [a["id"] for a in seeds]:
             raise ValueError("candidate listing set differs from approved apps")
-        for app, seed in zip(proposed["apps"], seeds):
+        for app, seed in zip(proposed["apps"], listing_sources(seeds)):
             owner, repo, tags, (prefix, suffix) = source_patterns(seed)
             aowner, arepo, tag, filename = release_path(app)
             match = tags.fullmatch(tag)

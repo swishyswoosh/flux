@@ -58,6 +58,7 @@ article { background:var(--paper); padding:clamp(1.1rem,3vw,1.75rem); border-rad
 article + article { margin-top:.75rem }
 article h3 { font-size:1.7rem; letter-spacing:-.045em }
 .app-heading { gap:1rem }
+.app-heading img[src$="app.droid.mech.png"] { border-radius:0 }
 .app-heading img { border-radius:1rem; object-fit:contain }
 article small { color:#475569 }
 .links { margin-top:1rem; gap:1.25rem; font-weight:650 }
