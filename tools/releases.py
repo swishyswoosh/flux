@@ -104,6 +104,9 @@ def update_entry(seed, previous, releases, tools):
         if (found["id"], found["signerSha256"], found["versionName"]) != (seed["id"], seed["signerSha256"], version):
             raise ValueError(f"unexpected APK identity for {url}")
         if url == previous["url"] and found["sha256"] != previous["sha256"]:
+            # Keep a verified upgrade when its predecessor's download has changed.
+            if best["versionCode"] > max(previous["versionCode"], found["versionCode"]):
+                continue
             raise ValueError(f"published APK replaced at {url}")
         if found["versionCode"] == best["versionCode"] and found["sha256"] != best["sha256"]:
             raise ValueError(f"conflicting APKs with the same version code for {seed['id']}")
