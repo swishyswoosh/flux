@@ -1,3 +1,7 @@
+@font-face { font-family:"Instrument Sans"; src:url("./fonts/InstrumentSans.ttf") format("truetype"); font-weight:400 700; font-display:swap }
+@font-face { font-family:"Instrument Sans"; src:url("./fonts/InstrumentSans-Italic.ttf") format("truetype"); font-style:italic; font-weight:400 700; font-display:swap }
+@font-face { font-family:"Archivo Black"; src:url("./fonts/ArchivoBlack.ttf") format("truetype"); font-weight:900; font-display:swap }
+code,pre,kbd,samp,input,button,select,textarea { font-family:inherit }
 :root {
   --ink:#132039; --paper:#fff; --line:#d8dfeb; --accent:#3455cf;
   --cyan:#a4edff; --calendar:#dae9ff; --robots:#e6e1ff;
@@ -26,7 +30,7 @@ header nav a:hover, header nav a[aria-current] { text-decoration:underline; text
 .hero { display:flex; align-items:center; justify-content:space-between; gap:1.75rem; padding:clamp(2rem,5vw,4.75rem); min-height:23rem }
 h1,h2,h3,p,figure { margin:0 }
 h1,h2,h3 { line-height:1.08; text-wrap:balance }
-h1 { font-family:"Archivo Black","Helvetica Neue",system-ui,sans-serif; font-size:clamp(3.3rem,8vw,7.25rem); letter-spacing:-.075em; font-weight:900 }
+h1 { font-family:"Archivo Black","Instrument Sans",sans-serif; font-size:clamp(3.3rem,8vw,7.25rem); letter-spacing:-.075em; font-weight:900 }
 .hero p { max-width:32ch; margin:.8rem 0 1.6rem; font-size:1.18rem; line-height:1.45 }
 .actions,.links,.category-links { gap:.7rem; flex-wrap:wrap }
 .download,.search button { background:var(--cyan); color:var(--ink); font-weight:750; border-radius:.55rem; padding:.72rem 1.1rem; text-decoration:none; border:1px solid transparent }
@@ -57,8 +61,7 @@ article { background:var(--paper); padding:clamp(1.1rem,3vw,1.75rem); border-rad
 article + article { margin-top:.75rem }
 article h3 { font-size:1.7rem; letter-spacing:-.045em }
 .app-heading { gap:1rem }
-.app-heading img[src$="app.droid.mech.png"] { border-radius:0 }
-.app-heading img { border-radius:1rem; object-fit:contain }
+.app-heading img { width:64px; height:64px; flex:none; object-fit:contain }
 article small { color:#475569 }
 .links { margin-top:1rem; gap:1.25rem; font-weight:650 }
 .guide { margin-top:2rem; padding:clamp(1.3rem,4vw,3rem); max-width:56rem; border-radius:1rem; background:var(--paper); border-left:6px solid var(--accent) }
@@ -71,4 +74,46 @@ footer { margin-top:2rem; padding-top:1rem; border-top:1px solid var(--line) }
  figure { align-self:flex-end } figure img { width:135px; height:135px }
  section.info { grid-template-columns:1fr }
  .category { padding:1rem }
+}
+.app-heading h3 a { color:inherit }
+.guide p + p, .guide details { margin-top:1rem }
+.screenshots { display:flex; gap:1rem; overflow-x:auto; padding:.5rem 0 }
+.screenshots img { display:block; height:auto; max-height:28rem; max-width:min(74vw,40rem) }
+.release-notes { white-space:pre-line }
+
+.store-masthead { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:1rem 2rem; padding:clamp(1.25rem,3vw,2.5rem) }
+.store-title { font-family:"Archivo Black","Instrument Sans",sans-serif; color:inherit; text-decoration:none; font-size:clamp(2.4rem,5vw,4.3rem); font-weight:900; letter-spacing:-.065em; line-height:1.1 }
+.store-masthead .search { flex:1 1 14rem; max-width:26rem; margin:0 }
+.store-masthead .search label { font-size:.9rem; margin-bottom:.25rem }
+.store-masthead .search div { padding:.125rem }
+.store-masthead .search input,.store-masthead .search button { padding-block:.25rem; line-height:1.5 }
+.product-heading { display:flex; align-items:center; gap:1rem; margin-top:2rem }
+.product-heading + .product-details { margin-top:1rem }
+.product-icon { flex:none; width:3.75rem; height:3.75rem; object-fit:contain }
+.product-heading h1 { font-size:clamp(2rem,4.5vw,3.5rem); overflow-wrap:anywhere }
+.product-category { color:var(--accent); font-size:.9rem; font-weight:700 }
+.product-summary { margin:.4rem 0 1rem; max-width:52ch; font-size:1.18rem }
+.product-action { display:flex; flex-wrap:wrap; align-items:center; gap:1rem; margin-bottom:1.5rem }
+.product-action .download { background:var(--accent); color:white }
+.product-release h2 { margin:1.8rem 0 .6rem }
+.product-action span,.release-date { font-size:.88rem; font-variant-numeric:tabular-nums }
+.product-gallery { display:flex; gap:.75rem; max-width:100%; overflow:auto; flex:none; padding:.4rem }
+.product-gallery img { display:block; height:auto; width:auto; max-height:24rem; max-width:100%; border-radius:.6rem }
+.product-gallery a { flex:none; max-width:100% }
+.product-details { display:grid; grid-template-columns:minmax(0,2fr) minmax(14rem,1fr); gap:clamp(1.25rem,4vw,3rem); margin-top:2rem }
+.product-release,.product-project { min-width:0; overflow-wrap:anywhere }
+.product-details h2 { font-size:1.55rem }
+.release-date,.product-project p { color:#475569; margin:.55rem 0 1rem }
+.release-body p { margin:.55rem 0 }
+.product-release details { padding:.85rem 0; margin-top:1.3rem; border-top:1px solid var(--line) }
+.product-release summary { cursor:pointer; font-weight:650 }
+.product-project { padding-left:1.5rem; border-left:1px solid var(--line) }
+.product-project .links { display:grid; grid-template-columns:1fr 1fr; gap:.65rem; font-size:.95rem }
+@media(max-width:650px) {
+ .product-icon { width:3rem; height:3rem }
+ .product-gallery { max-width:100%; padding:0 }
+ .product-gallery img { max-height:16rem }
+ .product-details { grid-template-columns:1fr }
+ .product-project { padding:1.25rem 0 0; border:0; border-top:1px solid var(--line) }
+ header nav { flex-wrap:wrap; justify-content:flex-end }
 }

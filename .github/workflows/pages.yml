@@ -78,8 +78,11 @@ jobs:
         env:
           CATALOG_PAYLOAD: ${{ needs.discover.outputs.payload }}
           CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+          INITIALIZE: ${{ inputs.initialize }}
         run: |
-          python3 tools/releases.py sign --out "$RUNNER_TEMP/feed/catalog.json"
+          args=()
+          if [ "$INITIALIZE" = true ]; then args+=(--initialize); fi
+          python3 tools/releases.py sign --out "$RUNNER_TEMP/feed/catalog.json" "${args[@]}"
       - if: needs.discover.outputs.signed_catalog != ''
         env:
           SIGNED_CATALOG: ${{ needs.discover.outputs.signed_catalog }}
@@ -91,17 +94,58 @@ jobs:
       - env:
           CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
         run: python3 tools/releases.py search-catalog "$RUNNER_TEMP/feed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-feeds
+          path: ${{ runner.temp }}/feed/*.json
+          if-no-files-found: error
+          retention-days: 1
+
+  storefront:
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-feeds
+          path: ${{ runner.temp }}/feed
       - run: |
-          chmod 644 "$RUNNER_TEMP/feed/catalog-search.json"
-          chmod 644 "$RUNNER_TEMP/feed/flux-update.json"
-          chmod 644 "$RUNNER_TEMP/feed/catalog.json"
-          python3 tools/storefront.py "$RUNNER_TEMP/feed"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [ ! -x "$tools/apksigner" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          fi
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Render launcher icons
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          ANDROID_SERIAL: emulator-5554
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          script: python3 tools/apk_icons.py --catalog "$RUNNER_TEMP/feed/catalog.json" --pages "$RUNNER_TEMP/feed" --build-tools "$ANDROID_HOME/build-tools/36.0.0"
+      - name: Publish app details from enrolled releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/storefront-env"
+          "$RUNNER_TEMP/storefront-env/bin/pip" install -r tools/requirements.txt
+          "$RUNNER_TEMP/storefront-env/bin/python" tools/storefront.py "$RUNNER_TEMP/feed"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: ${{ runner.temp }}/feed
 
   deploy:
-    needs: sign
+    needs: storefront
     runs-on: ubuntu-24.04
     permissions:
       pages: write
