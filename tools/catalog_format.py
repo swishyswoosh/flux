@@ -142,9 +142,9 @@ def verified(raw, public_key, schema=1):
     signature = decode64(envelope["signature"], "signature")
     verify_signature(public_der(public_key), signature, payload)
     doc = parse(payload)
-    if schema == 2:
-        if doc["schema"] != 2:
-            raise ValueError("expected keyword catalog")
+    if schema in (2, 3):
+        if type(doc["schema"]) is not int or doc["schema"] != schema:
+            raise ValueError("unexpected listing catalog schema")
         plain = []
         for app in doc["apps"]:
             entry = dict(app)
@@ -152,6 +152,11 @@ def verified(raw, public_key, schema=1):
                 terms = entry.pop("keywords")
                 if not isinstance(terms, str) or not terms.strip():
                     raise ValueError("invalid keywords")
+            if schema == 3:
+                category = entry.pop("category", None)
+                if not isinstance(category, str) or not category.strip():
+                    raise ValueError("invalid category")
+                category.encode("utf-8")
             plain.append(entry)
         validate_catalog({**doc, "schema": 1, "apps": plain})
         return doc
