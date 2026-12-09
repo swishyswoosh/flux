@@ -2,7 +2,7 @@ const field = document.querySelector('#query');
 const status = document.querySelector('#results');
 const listings = Array.from(document.querySelectorAll('article'), article => ({
     article,
-    text: [article.closest('.category').querySelector('h2').textContent,
+    text: [article.dataset.keywords, article.closest('.category').querySelector('h2').textContent,
         article.querySelector('h3').textContent, article.querySelector('p').textContent].join(' ').toLowerCase()
 }));
 

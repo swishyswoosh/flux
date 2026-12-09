@@ -137,14 +137,25 @@ def listing_sources(seeds):
     if {p.stem for p in directory.glob("*.md")} != {app["id"] for app in seeds}:
         raise ValueError("Markdown listings must match the signed bootstrap package IDs")
     for app in seeds:
-        lines = (directory / (app["id"] + ".md")).read_text(encoding="utf-8").splitlines()
-        if len(lines) < 3 or not lines[0].startswith("# ") or lines[1].strip():
-            raise ValueError(f"Expected a title, blank line and description for {app['id']}")
-        name = lines[0][2:].strip()
-        summary = " ".join(line.strip() for line in lines[2:] if line.strip())
-        if not name or not summary:
-            raise ValueError(f"Missing listing text for {app['id']}")
+        name, summary, _ = listing_text(directory / (app["id"] + ".md"))
         yield {**app, "name": name, "summary": summary}
+
+
+def listing_text(path):
+    lines = path.read_text(encoding="utf-8").strip().splitlines()
+    if len(lines) < 3 or not lines[0].startswith("# ") or lines[1].strip():
+        raise ValueError(f"Expected a title, blank line and description in {path.name}")
+    keywords = ""
+    if lines[-1].startswith("Keywords:"):
+        terms = [term.strip() for term in lines.pop()[len("Keywords:"):].split(",")]
+        if not all(terms):
+            raise ValueError(f"Empty keyword in {path.name}")
+        keywords = " ".join(terms)
+    name = lines[0][2:].strip()
+    summary = " ".join(line.strip() for line in lines[2:] if line.strip())
+    if not name or not summary:
+        raise ValueError(f"Missing listing text in {path.name}")
+    return name, summary, keywords
 
 
 def discover(args):
@@ -259,6 +270,22 @@ def sign(args):
                     or filename != prefix + match[1] + suffix or app["versionCode"] < seed["versionCode"]
                     or any(app[k] != seed[k] for k in ("name", "summary", "signerSha256"))):
                 raise ValueError(f"candidate outside approved source for {app['id']}")
+    sign_payload(payload, public, args.out)
+
+
+def search_catalog(args):
+    public = ROOT / PUBLIC_KEY
+    doc = catalog.verified(catalog.read_bounded(args.directory / "catalog.json"), public)
+    for app in doc["apps"]:
+        _, _, keywords = listing_text(ROOT / "catalog/entries" / (app["id"] + ".md"))
+        if keywords:
+            app["keywords"] = keywords
+    doc["schema"] = 2
+    doc["revision"] = max(doc["revision"] + 1, time.time_ns() // 1000000)
+    sign_payload(catalog.encode(doc), public, args.directory / "catalog-search.json", schema=2)
+
+
+def sign_payload(payload, public, out, schema=1):
     with tempfile.TemporaryDirectory() as directory:
         key = Path(directory) / "catalog.key"
         key.write_text(os.environ.pop("CATALOG_SIGNING_KEY"))
@@ -267,8 +294,8 @@ def sign(args):
             raise ValueError("catalog signing key differs from the pinned public key")
         signature = catalog.openssl("dgst", "-sha256", "-sign", key, data=payload)
     envelope = catalog.encode({"payload": catalog.b64(payload), "signature": catalog.b64(signature)})
-    catalog.verified(envelope, public)
-    catalog.write_output(args.out, envelope)
+    catalog.verified(envelope, public, schema=schema)
+    catalog.write_output(out, envelope)
 
 
 if __name__ == "__main__":
@@ -289,5 +316,8 @@ if __name__ == "__main__":
     s.add_argument("--self-update", action="store_true")
     s.add_argument("--out", type=Path, required=True)
     s.set_defaults(run=sign)
+    search = commands.add_parser("search-catalog")
+    search.add_argument("directory", type=Path)
+    search.set_defaults(run=search_catalog)
     options = parser.parse_args()
     options.run(options)

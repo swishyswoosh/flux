@@ -16,7 +16,7 @@ def listing(app):
     icon_path = Path("icons") / (app["id"] + ".png")
     icon = (f'<img src="./{escape(icon_path.as_posix())}" alt="" width="64" height="64">'
             if (ROOT / icon_path).is_file() else "")
-    return f"""<article>
+    return f"""<article data-keywords="{escape(app.get('keywords', ''))}">
 <div class="app-heading">{icon}<div><h3>{escape(app["name"])}</h3>
 <small>Version {escape(app["versionName"])}</small></div></div>
 <p>{escape(app["summary"])}</p>
@@ -26,7 +26,7 @@ def listing(app):
 
 
 def render(destination):
-    feed = verified(read_bounded(destination / "catalog.json"), ROOT / "catalog/publisher.pub")
+    feed = verified(read_bounded(destination / "catalog-search.json"), ROOT / "catalog/publisher.pub", schema=2)
     groups = {}
     for app in sorted(feed["apps"], key=lambda app: app["name"].casefold()):
         category = CATEGORIES.get(app["id"], "Other apps")

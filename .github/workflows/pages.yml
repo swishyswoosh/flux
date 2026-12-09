@@ -54,7 +54,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SELF_ONLY: ${{ inputs.self_only }}
           INITIALIZE: ${{ inputs.initialize }}
-          REFRESH_PAGE: ${{ inputs.refresh_page || steps.flux.outputs.self_changed == 'true' }}
+          REFRESH_PAGE: ${{ github.event_name == 'push' || inputs.refresh_page || steps.flux.outputs.self_changed == 'true' }}
         run: |
           tools="$ANDROID_HOME/build-tools/36.0.0"
           args=()
@@ -88,7 +88,11 @@ jobs:
           CATALOG_PAYLOAD: ${{ needs.discover.outputs.self_payload }}
           CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
         run: python3 tools/releases.py sign --self-update --out "$RUNNER_TEMP/feed/flux-update.json"
+      - env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: python3 tools/releases.py search-catalog "$RUNNER_TEMP/feed"
       - run: |
+          chmod 644 "$RUNNER_TEMP/feed/catalog-search.json"
           chmod 644 "$RUNNER_TEMP/feed/flux-update.json"
           chmod 644 "$RUNNER_TEMP/feed/catalog.json"
           python3 tools/storefront.py "$RUNNER_TEMP/feed"

@@ -135,13 +135,27 @@ def decode64(value, label):
     return data
 
 
-def verified(raw, public_key):
+def verified(raw, public_key, schema=1):
     envelope = parse(raw)
     fields(envelope, {"payload", "signature"}, "envelope")
     payload = decode64(envelope["payload"], "payload")
     signature = decode64(envelope["signature"], "signature")
     verify_signature(public_der(public_key), signature, payload)
-    return validate_catalog(parse(payload))
+    doc = parse(payload)
+    if schema == 2:
+        if doc["schema"] != 2:
+            raise ValueError("expected keyword catalog")
+        plain = []
+        for app in doc["apps"]:
+            entry = dict(app)
+            if "keywords" in entry:
+                terms = entry.pop("keywords")
+                if not isinstance(terms, str) or not terms.strip():
+                    raise ValueError("invalid keywords")
+            plain.append(entry)
+        validate_catalog({**doc, "schema": 1, "apps": plain})
+        return doc
+    return validate_catalog(doc)
 
 
 def write_output(path, data):
