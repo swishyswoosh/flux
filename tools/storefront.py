@@ -40,7 +40,13 @@ def detail(app, destination, template, load):
         for number, path in enumerate(info["screenshots"], 1)
     ]
     if screenshots:
-        content.append('<h2>Screenshots</h2><div class="product-gallery">')
+        content.append(
+            '<div class="gallery-heading"><h2 id="gallery-title">Screenshots</h2>'
+            '<div class="gallery-controls" hidden>'
+            '<button type="button" aria-label="Previous screenshot" aria-controls="screenshots">←</button>'
+            '<button type="button" aria-label="Next screenshot" aria-controls="screenshots">→</button>'
+            '</div></div><div class="product-gallery" id="screenshots" role="region" aria-labelledby="gallery-title">'
+        )
         for alt, url in screenshots:
             path = escape(url)
             content.append(f'<a href="{path}"><img src="{path}" alt="{escape(alt)}" referrerpolicy="no-referrer"></a>')
@@ -110,7 +116,7 @@ def render(destination, load=collect):
             + '</nav>' + "\n".join(sections)) if groups else ""
     (destination / "apps.html").write_text(template.replace("<!-- listings -->", rows or "<p>No apps listed.</p>"))
     shutil.copytree(ROOT / "fonts", destination / "fonts", dirs_exist_ok=True)
-    for asset in ("index.html", "docs.html", "about.html", "store.css", "field.webp", "search.js", "download-qr.png"):
+    for asset in ("index.html", "docs.html", "about.html", "store.css", "field.webp", "search.js", "gallery.js", "download-qr.png"):
         shutil.copyfile(ROOT / asset, destination / asset)
 
 
