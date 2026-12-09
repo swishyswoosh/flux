@@ -32,7 +32,6 @@ h1 { font-family:"Archivo Black","Helvetica Neue",system-ui,sans-serif; font-siz
 .download,.search button { background:var(--cyan); color:var(--ink); font-weight:750; border-radius:.55rem; padding:.72rem 1.1rem; text-decoration:none; border:1px solid transparent }
 .secondary { background:var(--accent); border-color:#9dafef; color:white }
 .download:hover,.search button:hover { filter:brightness(1.1); text-decoration:underline }
-.hero small { display:block; margin-top:.8rem; color:#e1e8eb }
 figure { text-align:center; background:white; color:var(--ink); border-radius:.85rem; padding:.6rem .6rem .8rem; box-shadow:0 8px 24px #07142566 }
 figure img { display:block; width:180px; height:180px; image-rendering:pixelated }
 figcaption { margin-top:.2rem; font-size:.88rem; font-weight:700 }
