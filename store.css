@@ -115,9 +115,11 @@ footer { margin-top:2rem; padding-top:1rem; border-top:1px solid var(--line) }
 .product-project .links { display:grid; grid-template-columns:1fr 1fr; gap:.65rem; font-size:.95rem }
 @media(max-width:650px) {
  .product-icon { width:3rem; height:3rem }
- .product-gallery { grid-auto-columns:100% }
- .product-gallery img { max-height:10rem }
  .product-details { grid-template-columns:1fr }
  .product-project { padding:1.25rem 0 0; border:0; border-top:1px solid var(--line) }
  header nav { flex-wrap:wrap; justify-content:flex-end }
+}
+@media (max-width:650px), (orientation:landscape) and (hover:none) and (pointer:coarse) and (max-height:32rem) {
+ .product-gallery { grid-auto-columns:100% }
+ .product-gallery img { max-height:10rem }
 }
