@@ -19,9 +19,8 @@ RELEASE_URL = re.compile(
     r"https://github\.com/([A-Za-z0-9_.~-]+)/([A-Za-z0-9_.~-]+)"
     r"/releases/download/([A-Za-z0-9_.~-]+)/([A-Za-z0-9_.~-]+\.apk)"
 )
-# DER SubjectPublicKeyInfo header for id-ecPublicKey, prime256v1 and
-# an uncompressed 65-byte SEC1 point. The remaining 64 bytes are X and Y.
-P256_HEADER = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")
+# RFC 9881 SubjectPublicKeyInfo for ML-DSA-87, followed by the 2592-byte public key.
+ML_DSA_87_HEADER = bytes.fromhex("30820a32300b060960864801650304031303820a2100")
 
 
 def read_bounded(path):
@@ -67,7 +66,11 @@ def validate_catalog(doc):
         raise ValueError("apps must be an array")
     seen = set()
     for index, app in enumerate(doc["apps"]):
-        fields(app, ENTRY_FIELDS, f"apps[{index}]")
+        if isinstance(app, dict) and "developerKey" in app:
+            developer_key(app["developerKey"])
+            fields(app, ENTRY_FIELDS | {"developerKey"}, f"apps[{index}]")
+        else:
+            fields(app, ENTRY_FIELDS, f"apps[{index}]")
         for name in ENTRY_FIELDS - {"versionCode", "minSdk"}:
             value = app[name]
             if not isinstance(value, str) or not value.strip():
@@ -107,19 +110,30 @@ def public_der(path, *, private=False):
                             rb"-----END PUBLIC KEY-----", raw.strip()):
             raise ValueError("the public PEM must contain a single public key and no other material")
         der = openssl("pkey", "-pubin", "-pubout", "-outform", "DER", data=raw)
-    if not (der.startswith(P256_HEADER) and len(der) == len(P256_HEADER) + 64):
-        raise ValueError("expected an uncompressed named-curve P-256 public key")
+    if not (der.startswith(ML_DSA_87_HEADER) and len(der) == len(ML_DSA_87_HEADER) + 2592):
+        raise ValueError("expected an ML-DSA-87 public key")
     return der
 
 
+def sign_payload_bytes(key, payload):
+    with tempfile.TemporaryDirectory() as temp:
+        message = Path(temp) / "payload"
+        message.write_bytes(payload)
+        return openssl("pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", message)
+
+
 def verify_signature(der, signature, payload):
+    if len(signature) != 4627:
+        raise ValueError("invalid ML-DSA-87 signature length")
     with tempfile.TemporaryDirectory() as temp:
         public = Path(temp) / "key.der"
         sig = Path(temp) / "signature.der"
         public.write_bytes(der)
         sig.write_bytes(signature)
-        openssl("dgst", "-sha256", "-keyform", "DER", "-verify", public,
-                "-signature", sig, data=payload)
+        message = Path(temp) / "payload"
+        message.write_bytes(payload)
+        openssl("pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
+                "-inkey", public, "-sigfile", sig, "-in", message)
 
 
 def b64(data):
@@ -133,6 +147,13 @@ def decode64(value, label):
     if not data or b64(data) != value:
         raise ValueError(f"invalid canonical base64 in {label}")
     return data
+
+
+def developer_key(value):
+    der = decode64(value, "developer key")
+    if not (der.startswith(ML_DSA_87_HEADER) and len(der) == len(ML_DSA_87_HEADER) + 2592):
+        raise ValueError("Developer key must be an ML-DSA-87 SPKI public key")
+    return value
 
 
 def verified(raw, public_key, schema=1):

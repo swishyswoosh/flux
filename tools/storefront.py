@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import sys
+import textwrap
 
 import mistune
 
@@ -64,6 +65,13 @@ def detail(app, destination, template, load):
     content.extend(['</details></div><aside class="product-project">', '<h2>Project</h2>',
                     f'<p>Published by {escape(info["publisher"])}</p>'])
     links = [(info["project"], "Repository"), (info["source"], "Release source"), (info["release"], "GitHub release")]
+    public_key = directory / "developer-key.pem"
+    if app.get("developerKey"):
+        body = "\n".join(textwrap.wrap(app["developerKey"], width=64))
+        public_key.write_text(f"-----BEGIN PUBLIC KEY-----\n{body}\n-----END PUBLIC KEY-----\n", encoding="ascii")
+        links.append((public_key.name, "Developer public key"))
+    else:
+        public_key.unlink(missing_ok=True)
     if info["license"]:
         links.append((info["license"], "License"))
     content.append('<div class="links">' + ' '.join(f'<a href="{escape(url)}">{label}</a>' for url, label in links)

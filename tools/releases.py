@@ -208,12 +208,18 @@ def listing_sources():
         if not catalog.PACKAGE_ID.fullmatch(path.stem):
             raise ValueError(f"invalid package ID in {path.name}")
         listing = listing_text(path)
-        yield dict(id=path.stem, url=listing.apk, name=listing.name, summary=listing.summary)
+        source = dict(id=path.stem, url=listing.apk, name=listing.name, summary=listing.summary)
+        if listing.developer_key:
+            source["developerKey"] = listing.developer_key
+        yield source
 
 
 def published_catalog(public, initialize):
     url = (ROOT / "catalog/url.txt").read_text().strip()
-    return baseline(url, public, {"schema": 1, "revision": 0, "apps": []}, initialize)
+    bootstrap = {"schema": 1, "revision": 0, "apps": []}
+    if initialize and os.environ.get("CATALOG_BOOTSTRAP"):
+        bootstrap = catalog.verified(os.environ["CATALOG_BOOTSTRAP"].encode("utf-8"), public)
+    return baseline(url, public, bootstrap, initialize)
 
 
 def approved_sources(live):
@@ -233,12 +239,18 @@ class Listing:
     category: str
     keywords: str
     screenshots: tuple
+    developer_key: str = ""
 
 
 def listing_text(path):
     lines = path.read_text(encoding="utf-8").strip().splitlines()
     if len(lines) < 3 or not lines[0].startswith("# ") or lines[1].strip():
         raise ValueError(f"Expected a title, blank line and description in {path.name}")
+    developer_key = ""
+    if lines[-1].startswith("Developer key:"):
+        value = lines.pop().removeprefix("Developer key:").strip()
+        if value != "pending":
+            developer_key = catalog.developer_key(value)
     keywords = ""
     if lines[-1].startswith("Keywords:"):
         terms = [term.strip() for term in lines.pop()[len("Keywords:"):].split(",")]
@@ -252,7 +264,7 @@ def listing_text(path):
         raise ValueError(f"Expected an APK release URL in {path.name}")
     apk = lines.pop()[len("APK:"):].strip()
     release_path({"url": apk})
-    if not category or any(line.startswith(("APK:", "Category:", "Keywords:")) for line in lines):
+    if not category or any(line.startswith(("APK:", "Category:", "Keywords:", "Developer key:")) for line in lines):
         raise ValueError(f"Invalid listing metadata in {path.name}")
     name = lines[0][2:].strip()
     screenshots = []
@@ -269,7 +281,7 @@ def listing_text(path):
     summary = " ".join(paragraphs)
     if not name or not summary:
         raise ValueError(f"Missing listing text in {path.name}")
-    return Listing(name, summary, apk, category, keywords, tuple(screenshots))
+    return Listing(name, summary, apk, category, keywords, tuple(screenshots), developer_key)
 
 
 def discover(args):
@@ -295,7 +307,11 @@ def discover(args):
                                      key=lambda release: release.get("published_at") or "", reverse=True)
         if previous:
             trusted = {**previous, "name": app["name"], "summary": app["summary"]}
-            entries.append(update_entry(trusted, previous, repos[endpoint], args.build_tools))
+            entry = update_entry(trusted, previous, repos[endpoint], args.build_tools)
+            entry.pop("developerKey", None)
+            if "developerKey" in app:
+                entry["developerKey"] = app["developerKey"]
+            entries.append(entry)
         else:
             entries.append(enroll(app, repos[endpoint], args.build_tools))
     if live_envelope is not None and entries == live["apps"]:
@@ -377,6 +393,8 @@ def sign(args):
         if proposed["revision"] <= live["revision"] and proposed != live:
             raise ValueError("candidate revision must increase")
         for app, (source, previous) in zip(proposed["apps"], sources):
+            if app.get("developerKey") != source.get("developerKey"):
+                raise ValueError("candidate developer key differs from approved Markdown")
             if any(app[k] != source[k] for k in ("name", "summary")):
                 raise ValueError("candidate listing text differs from approved Markdown")
             if previous:
@@ -408,6 +426,9 @@ def search_catalog(args):
     revision = max(doc["revision"] + 1, time.time_ns() // 1000000)
     for app in doc["apps"]:
         listing = listings[app["id"]]
+        app.pop("developerKey", None)
+        if listing.developer_key:
+            app["developerKey"] = listing.developer_key
         if listing.keywords:
             app["keywords"] = listing.keywords
     sign_payload(catalog.encode({**doc, "schema": 2, "revision": revision}), public,
@@ -430,7 +451,7 @@ def sign_payload(payload, public, out, signing_key, schema=1):
         key.chmod(0o600)
         if catalog.public_der(key, private=True) != catalog.public_der(public):
             raise ValueError("catalog signing key differs from the pinned public key")
-        signature = catalog.openssl("dgst", "-sha256", "-sign", key, data=payload)
+        signature = catalog.sign_payload_bytes(key, payload)
     envelope = catalog.encode({"payload": catalog.b64(payload), "signature": catalog.b64(signature)})
     catalog.verified(envelope, public, schema=schema)
     catalog.write_output(out, envelope)

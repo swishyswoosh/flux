@@ -60,6 +60,18 @@ class CatalogReleaseTests(unittest.TestCase):
             self.assertEqual(listing.summary, "Description.")
             self.assertEqual(listing.keywords, "rain radar")
 
+    def test_developer_key_enrollment_rejects_invalid_or_ambiguous_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "org.example.weather.md"
+            listing = f"# Weather\n\nForecasts.\n\nAPK: {self.url('1.0')}\nCategory: Weather\n"
+            source.write_text(listing + "Developer key: pending\n")
+            self.assertEqual(listing_text(source).developer_key, "")
+            for value in ("", "not-base64", "YWJj", "pending\nDeveloper key: pending"):
+                with self.subTest(value=value):
+                    source.write_text(listing + f"Developer key: {value}\n")
+                    with self.assertRaises(ValueError):
+                        listing_text(source)
+
     def test_category_edit_reaches_signed_feed_snapshot_and_page(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -70,26 +82,29 @@ class CatalogReleaseTests(unittest.TestCase):
             listing = listing_dir / "org.example.weather.md"
             key = root / "test.key"
             public = root / releases.PUBLIC_KEY
-            catalog.openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", key)
+            catalog.openssl("genpkey", "-algorithm", "ML-DSA-87", "-out", key)
             public.write_bytes(catalog.openssl("pkey", "-in", key, "-pubout"))
+            developer = root / "developer.key"
+            catalog.openssl("genpkey", "-algorithm", "ML-DSA-87", "-out", developer)
+            developer_key = catalog.b64(catalog.public_der(developer, private=True))
             seed = catalog.encode(dict(schema=1, revision=1, apps=[self.previous]))
             releases.sign_payload(seed, public, output / "catalog.json", key.read_text())
             for asset in ("catalog-template.html", "app-template.html", "index.html", "docs.html", "about.html", "store.css",
-                          "field.webp", "search.js", "download-qr.png"):
+                          "field.webp", "search.js", "gallery.js", "download-qr.png"):
                 shutil.copyfile(releases.ROOT / asset, root / asset)
             shutil.copytree(releases.ROOT / "fonts", root / "fonts")
             (output / "icons").mkdir()
             (output / "icons" / (self.previous["sha256"] + ".png")).touch()
             with patch.object(releases, "ROOT", root), patch.object(storefront, "ROOT", root):
                 for category in ("Calendars", "Robots", "Query", "Results", 'Maps & "Places"'):
-                    listing.write_text(f"# Weather\n\nDescription.\n\n![Forecast](https://example.org/forecast.png)\n\nAPK: https://github.com/example/weather/releases/download/v1.0/weather.apk\nCategory: {category}\nKeywords: daily, weather\n")
+                    listing.write_text(f"# Weather\n\nDescription.\n\n![Forecast](https://example.org/forecast.png)\n\nAPK: https://github.com/example/weather/releases/download/v1.0/weather.apk\nCategory: {category}\nKeywords: daily, weather\nDeveloper key: {developer_key}\n")
                     with patch.dict(os.environ, CATALOG_SIGNING_KEY=key.read_text()):
                         releases.search_catalog(SimpleNamespace(directory=output))
                     plain = catalog.verified((output / "catalog.json").read_bytes(), public)
                     old = catalog.verified((output / "catalog-search.json").read_bytes(), public, schema=2)
                     new = catalog.verified((output / "catalog-listings.json").read_bytes(), public, schema=3)
                     self.assertEqual(plain["apps"], [self.previous])
-                    self.assertEqual(old["apps"], [{**self.previous, "keywords": "daily weather"}])
+                    self.assertEqual(old["apps"], [{**self.previous, "keywords": "daily weather", "developerKey": developer_key}])
                     self.assertEqual(new["apps"], [{**old["apps"][0], "category": category}])
                     self.assertGreater(new["revision"], old["revision"])
                     snapshot = output / "categories.json"
@@ -105,6 +120,8 @@ class CatalogReleaseTests(unittest.TestCase):
                     detail = (output / "apps/org.example.weather/index.html").read_text()
                     self.assertIn('src="https://example.org/forecast.png" alt="Forecast"', detail)
                     self.assertEqual(releases.listing_text(listing).summary, "Description.")
+                    self.assertIn('href="developer-key.pem">Developer public key</a>', detail)
+                    self.assertEqual(catalog.b64(catalog.public_der(output / "apps/org.example.weather/developer-key.pem")), developer_key)
                     self.assertIn("Release description", detail)
                     self.assertIn("android.permission.INTERNET", detail)
                     page = (output / "apps.html").read_text()
@@ -159,7 +176,7 @@ class CatalogReleaseTests(unittest.TestCase):
             listings.mkdir(parents=True)
             key = root / "test.key"
             public = root / releases.PUBLIC_KEY
-            catalog.openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", key)
+            catalog.openssl("genpkey", "-algorithm", "ML-DSA-87", "-out", key)
             public.write_bytes(catalog.openssl("pkey", "-in", key, "-pubout"))
             bootstrap = root / "catalog/catalog.json"
             releases.sign_payload(catalog.encode(dict(schema=1, revision=1, apps=[])), public, bootstrap, key.read_text())
@@ -277,7 +294,7 @@ class CatalogReleaseTests(unittest.TestCase):
                 pages.mkdir()
                 shutil.copyfile(root / "catalog-listings.json", pages / "catalog-listings.json")
                 for asset in ("catalog-template.html", "app-template.html", "index.html", "docs.html", "about.html", "store.css",
-                              "field.webp", "search.js", "download-qr.png"):
+                              "field.webp", "search.js", "gallery.js", "download-qr.png"):
                     shutil.copyfile(storefront.ROOT / asset, root / asset)
                 shutil.copytree(storefront.ROOT / "fonts", root / "fonts")
                 with patch.object(storefront, "ROOT", root):

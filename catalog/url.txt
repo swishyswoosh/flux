@@ -1,1 +1,1 @@
-https://swishyswoosh.github.io/flux/catalog.json
+https://swishyswoosh.github.io/flux/feeds/ml-dsa-87/catalog.json

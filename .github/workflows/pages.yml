@@ -14,6 +14,9 @@ on:
         description: Allow the first deployment when the catalog URL returns 404
         type: boolean
         default: false
+      bootstrap_catalog:
+        description: Optional signed catalog to seed a fresh feed
+        type: string
       refresh_page:
         description: Publish the page when the catalog is current
         type: boolean
@@ -28,7 +31,7 @@ concurrency:
 jobs:
   discover:
     if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     outputs:
@@ -53,6 +56,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SELF_ONLY: ${{ inputs.self_only }}
+          CATALOG_BOOTSTRAP: ${{ inputs.bootstrap_catalog }}
           INITIALIZE: ${{ inputs.initialize }}
           REFRESH_PAGE: ${{ github.event_name == 'push' || inputs.refresh_page || steps.flux.outputs.self_changed == 'true' }}
         run: |
@@ -66,7 +70,7 @@ jobs:
   sign:
     needs: discover
     if: needs.discover.outputs.payload != '' || needs.discover.outputs.signed_catalog != ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -77,7 +81,8 @@ jobs:
       - if: needs.discover.outputs.payload != ''
         env:
           CATALOG_PAYLOAD: ${{ needs.discover.outputs.payload }}
-          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+          CATALOG_SIGNING_KEY: ${{ secrets.FLUX_FEED_ML_DSA_87_KEY }}
+          CATALOG_BOOTSTRAP: ${{ inputs.bootstrap_catalog }}
           INITIALIZE: ${{ inputs.initialize }}
         run: |
           args=()
@@ -89,10 +94,10 @@ jobs:
         run: printf '%s' "$SIGNED_CATALOG" | base64 --decode > "$RUNNER_TEMP/feed/catalog.json"
       - env:
           CATALOG_PAYLOAD: ${{ needs.discover.outputs.self_payload }}
-          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+          CATALOG_SIGNING_KEY: ${{ secrets.FLUX_FEED_ML_DSA_87_KEY }}
         run: python3 tools/releases.py sign --self-update --out "$RUNNER_TEMP/feed/flux-update.json"
       - env:
-          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+          CATALOG_SIGNING_KEY: ${{ secrets.FLUX_FEED_ML_DSA_87_KEY }}
         run: python3 tools/releases.py search-catalog "$RUNNER_TEMP/feed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -103,7 +108,7 @@ jobs:
 
   storefront:
     needs: sign
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -140,6 +145,11 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/storefront-env"
           "$RUNNER_TEMP/storefront-env/bin/pip" install -r tools/requirements.txt
           "$RUNNER_TEMP/storefront-env/bin/python" tools/storefront.py "$RUNNER_TEMP/feed"
+      - name: Publish signed feeds for the ML-DSA-87 publisher
+        run: |
+          cd "$RUNNER_TEMP/feed"
+          mkdir -p feeds/ml-dsa-87
+          cp catalog.json flux-update.json feeds/ml-dsa-87/
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: ${{ runner.temp }}/feed
