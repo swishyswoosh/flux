@@ -72,6 +72,30 @@ class CatalogReleaseTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         listing_text(source)
 
+    def test_supported_developer_keys_survive_signed_catalog_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            private, public = root / "feed.key", root / "feed.pub"
+            catalog.openssl("genpkey", "-algorithm", "ML-DSA-87", "-out", private)
+            public.write_bytes(catalog.openssl("pkey", "-in", private, "-pubout"))
+            names = ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
+            names.extend(f"SLH-DSA-{h}-{v}" for h in ("SHA2", "SHAKE")
+                         for v in ("128s", "128f", "192s", "192f", "256s", "256f"))
+            entries = []
+            for index, name in enumerate(names):
+                with self.subTest(algorithm=name):
+                    developer = root / "developer.key"
+                    catalog.openssl("genpkey", "-algorithm", name, "-out", developer)
+                    key = catalog.b64(catalog.openssl("pkey", "-in", developer, "-pubout", "-outform", "DER"))
+                    source = root / "weather.md"
+                    source.write_text(f"# Weather\n\nForecast.\n\nAPK: {self.url('1.0')}\nCategory: Weather\nDeveloper key: {key}\n")
+                    self.assertEqual(listing_text(source).developer_key, key)
+                    entries.append(dict(self.previous, id=f"org.example.weather{index}", developerKey=key))
+            payload = catalog.encode(dict(schema=1, revision=1, apps=entries))
+            output = root / "catalog.json"
+            releases.sign_payload(payload, public, output, private.read_text())
+            self.assertEqual(catalog.verified(output.read_bytes(), public)["apps"], entries)
+
     def test_category_edit_reaches_signed_feed_snapshot_and_page(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -149,10 +149,32 @@ def decode64(value, label):
     return data
 
 
+# Canonical DER SPKI for the pure FIPS 204/205 OIDs under 2.16.840.1.101.3.4.3.
+# Parameters are absent. The BIT STRING has zero unused bits.
+def _der_length(n):
+    if n < 128:
+        return bytes([n])
+    return b"\x82" + n.to_bytes(2, "big")
+
+
+def _spki_prefix(oid_leaf, size):
+    algorithm = bytes.fromhex("300b06096086480165030403") + bytes([oid_leaf])
+    bits = b"\x03" + _der_length(size + 1) + b"\x00"
+    return b"\x30" + _der_length(len(algorithm) + len(bits) + size) + algorithm + bits
+
+
+# ML-DSA-44/65/87, then SLH-DSA SHA2 and SHAKE (128s/f, 192s/f, 256s/f).
+_DEVELOPER_KEY_SIZES = (1312, 1952, 2592) + (32, 32, 48, 48, 64, 64) * 2
+_DEVELOPER_KEY_PREFIXES = tuple(
+    (_spki_prefix(leaf, size), size) for leaf, size in enumerate(_DEVELOPER_KEY_SIZES, start=17)
+)
+
+
 def developer_key(value):
     der = decode64(value, "developer key")
-    if not (der.startswith(ML_DSA_87_HEADER) and len(der) == len(ML_DSA_87_HEADER) + 2592):
-        raise ValueError("Developer key must be an ML-DSA-87 SPKI public key")
+    if not any(len(der) == len(prefix) + size and der.startswith(prefix)
+               for prefix, size in _DEVELOPER_KEY_PREFIXES):
+        raise ValueError("Expected an ML-DSA or SLH-DSA developer public key")
     return value
 
 
