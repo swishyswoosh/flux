@@ -102,7 +102,7 @@ footer { margin-top:2rem; padding-top:1rem; border-top:1px solid var(--line) }
 .gallery-controls button:disabled { opacity:.45; cursor:default }
 .product-gallery { display:grid; grid-auto-flow:column; grid-auto-columns:calc((100% - .75rem)/2); gap:.75rem; overflow-x:auto; scroll-snap-type:x mandatory }
 .product-gallery a:focus-visible { outline-offset:-3px }
-.product-gallery img { display:block; height:auto; width:auto; max-height:14rem; max-width:100%; border-radius:.6rem }
+.product-gallery img { display:block; height:auto; width:auto; max-height:min(38rem, 75vh); max-width:min(100%, 22.4rem); border-radius:.6rem }
 .product-gallery a { display:grid; place-items:center; min-width:0; scroll-snap-align:start }
 .product-details { display:grid; grid-template-columns:minmax(0,2fr) minmax(14rem,1fr); gap:clamp(1.25rem,4vw,3rem); margin-top:2rem }
 .product-release,.product-project { min-width:0; overflow-wrap:anywhere }
