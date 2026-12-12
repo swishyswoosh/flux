@@ -3,7 +3,7 @@ name: Publish Android catalog
 on:
   push:
     branches: [main]
-    paths: ["catalog/entries/*.md"]
+    paths: ["catalog/entries/*.md", "catalog/replacements/*.json"]
   workflow_dispatch:
     inputs:
       self_only:
@@ -47,9 +47,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          tools="$ANDROID_HOME/build-tools/36.0.0"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
           if [ ! -x "$tools/apksigner" ]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;37.0.0"
           fi
           python3 tools/releases.py discover-self --build-tools "$tools"
       - id: releases
@@ -60,7 +60,7 @@ jobs:
           INITIALIZE: ${{ inputs.initialize }}
           REFRESH_PAGE: ${{ github.event_name == 'push' || inputs.refresh_page || steps.flux.outputs.self_changed == 'true' }}
         run: |
-          tools="$ANDROID_HOME/build-tools/36.0.0"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
           args=()
           if [ "$SELF_ONLY" = true ]; then args+=(--self-only); fi
           if [ "$INITIALIZE" = true ]; then args+=(--initialize); fi
@@ -120,9 +120,9 @@ jobs:
           name: signed-feeds
           path: ${{ runner.temp }}/feed
       - run: |
-          tools="$ANDROID_HOME/build-tools/36.0.0"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
           if [ ! -x "$tools/apksigner" ]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;37.0.0"
           fi
       - name: Enable emulator acceleration
         run: |
@@ -137,7 +137,7 @@ jobs:
           api-level: 35
           arch: x86_64
           target: default
-          script: python3 tools/apk_icons.py --catalog "$RUNNER_TEMP/feed/catalog.json" --pages "$RUNNER_TEMP/feed" --build-tools "$ANDROID_HOME/build-tools/36.0.0"
+          script: python3 tools/apk_icons.py --catalog "$RUNNER_TEMP/feed/catalog.json" --pages "$RUNNER_TEMP/feed" --build-tools "$ANDROID_HOME/build-tools/37.0.0"
       - name: Publish app details from enrolled releases
         env:
           GH_TOKEN: ${{ github.token }}

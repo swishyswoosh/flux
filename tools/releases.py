@@ -20,11 +20,12 @@ MAX_APK = 256 * 1024 * 1024
 PUBLIC_KEY = "catalog/publisher.pub"
 
 
-def apk_metadata(apk, tools):
+def apk_metadata(apk, tools, *, min_sdk=None):
     def output(name, *args):
         return subprocess.check_output([tools / name, *args, apk], text=True, timeout=90)
 
-    certs = output("apksigner", "verify", "--verbose", "--print-certs")
+    platforms = ["--min-sdk-version", str(min_sdk)] if min_sdk is not None else []
+    certs = output("apksigner", "verify", "--verbose", "--print-certs", *platforms)
     fingerprints = set(re.findall(r"^.*Signer(?: #\d+)?:? certificate SHA-256 digest: ([a-fA-F0-9]{64})$", certs, re.M | re.I))
     if len(fingerprints) != 1:
         raise ValueError("expected one verified APK signing certificate")
@@ -38,7 +39,7 @@ def apk_metadata(apk, tools):
     with apk.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     return dict(id=fields["name"], versionCode=version, versionName=fields["versionName"],
-                minSdk=int(sdk[1]), sha256=digest, signerSha256=fingerprints.pop().lower())
+                minSdk=max(int(sdk[1]), min_sdk or 1), sha256=digest, signerSha256=fingerprints.pop().lower())
 
 
 def release_path(entry):
@@ -158,6 +159,76 @@ def enroll(source, releases, tools):
     if found["id"] != source["id"]:
         raise ValueError("unexpected enrollment APK package")
     return {**found, **source}
+
+
+def replacement(previous, source):
+    """Match an explicit replacement to its exact published predecessor."""
+    path = ROOT / "catalog/replacements" / (source["id"] + ".json")
+    if not path.is_file():
+        return None
+    record = catalog.parse(catalog.read_bounded(path))
+    catalog.fields(record, {"url", "versionName", "versionCode", "previousSha256",
+                           "previousSignerSha256", "sha256", "signerSha256", "minSdk",
+                           "signatureSha256", "developerKeySha256"}, "release replacement")
+    for field in ("previousSha256", "previousSignerSha256", "sha256", "signerSha256",
+                  "signatureSha256", "developerKeySha256"):
+        if not isinstance(record[field], str) or not re.fullmatch(r"[0-9a-f]{64}", record[field]):
+            raise ValueError("replacement requires exact SHA-256 hashes")
+    catalog.integer(record["versionCode"], catalog.LONG_MAX, "replacement version code")
+    catalog.integer(record["minSdk"], catalog.INT_MAX, "replacement minimum SDK")
+    if record["sha256"] == record["previousSha256"]:
+        raise ValueError("replacement must identify different APK bytes")
+    if any(previous[k] != record[k] for k in ("url", "versionName", "versionCode")):
+        return None
+    developer = source.get("developerKey")
+    if (not developer or developer != previous.get("developerKey")
+            or hashlib.sha256(catalog.decode64(developer, "developer key")).hexdigest() != record["developerKeySha256"]):
+        raise ValueError("replacement developer key differs from enrollment")
+    if all(previous[k] == record[k] for k in ("sha256", "signerSha256", "minSdk")):
+        return None
+    if (previous["sha256"] != record["previousSha256"]
+            or previous["signerSha256"] != record["previousSignerSha256"]):
+        raise ValueError("replacement does not match the published predecessor")
+    return record
+
+
+def replacement_assets(record, releases):
+    apk = exact_asset(record["url"], releases)
+    owner, repo, tag, filename = release_path(record)
+    signatures = [a for found_tag, assets in stable_assets(releases) if found_tag == tag
+                  for a in assets if a["name"] == filename + ".sig" and a["state"] == "uploaded"]
+    if len(signatures) != 1:
+        raise ValueError("replacement requires one published developer signature")
+    signature = signatures[0]
+    checked_asset(owner, repo, tag, signature)
+    if (apk.get("digest") != "sha256:" + record["sha256"]
+            or signature.get("digest") != "sha256:" + record["signatureSha256"]):
+        raise ValueError("replacement differs from approved release digests")
+    return apk, signature
+
+
+def inspect_replacement(previous, source, record, releases, tools):
+    apk_asset, sig_asset = replacement_assets(record, releases)
+    with tempfile.TemporaryDirectory() as directory:
+        directory = Path(directory)
+        apk, signature, public = directory / "release.apk", directory / "release.apk.sig", directory / "key.der"
+        for path, asset, digest in ((apk, apk_asset, record["sha256"]),
+                                    (signature, sig_asset, record["signatureSha256"])):
+            subprocess.run(["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
+                            "--proto", "=https", "--proto-redir", "=https", "--max-time", "180",
+                            "--max-filesize", str(asset["size"]), "--output", str(path),
+                            asset["browser_download_url"]], check=True)
+            if path.stat().st_size != asset["size"] or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise ValueError("replacement download differs from approved bytes")
+        found = apk_metadata(apk, tools, min_sdk=record["minSdk"])
+        if found["id"] != source["id"] or any(found[k] != record[k] for k in
+                ("versionName", "versionCode", "minSdk", "sha256", "signerSha256")):
+            raise ValueError("replacement APK identity differs from approval")
+        catalog.developer_key(source["developerKey"])
+        public.write_bytes(catalog.decode64(source["developerKey"], "developer key"))
+        catalog.openssl("pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
+                        "-inkey", public, "-sigfile", signature, "-in", apk)
+    return {**previous, **found, "name": source["name"], "summary": source["summary"]}
 
 
 def update_entry(seed, previous, releases, tools):
@@ -307,7 +378,9 @@ def discover(args):
                                      key=lambda release: release.get("published_at") or "", reverse=True)
         if previous:
             trusted = {**previous, "name": app["name"], "summary": app["summary"]}
-            entry = update_entry(trusted, previous, repos[endpoint], args.build_tools)
+            correction = replacement(previous, app)
+            entry = (inspect_replacement(previous, app, correction, repos[endpoint], args.build_tools)
+                     if correction else update_entry(trusted, previous, repos[endpoint], args.build_tools))
             entry.pop("developerKey", None)
             if "developerKey" in app:
                 entry["developerKey"] = app["developerKey"]
@@ -399,7 +472,17 @@ def sign(args):
                 raise ValueError("candidate listing text differs from approved Markdown")
             if previous:
                 versions = candidate_versions(previous, app["url"])
-                if (any(app[k] != value for k, value in versions.items())
+                correction = replacement(previous, source)
+                if correction:
+                    expected = {**previous, **{k: correction[k] for k in
+                                ("sha256", "signerSha256", "minSdk")},
+                                "name": source["name"], "summary": source["summary"]}
+                    if app != expected:
+                        raise ValueError("candidate differs from approved replacement")
+                    owner, repo, tag, _ = release_path(app)
+                    with urlopen(f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}", timeout=30) as response:
+                        replacement_assets(correction, [json.load(response)])
+                elif (any(app[k] != value for k, value in versions.items())
                         or app["versionCode"] < previous["versionCode"]
                         or app["signerSha256"] != previous["signerSha256"]
                         or ((app["url"] == previous["url"] or app["versionCode"] == previous["versionCode"])

@@ -50,7 +50,7 @@ def verified_launcher(entry, apk, build_tools):
     with apk.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != entry["sha256"]:
             raise ValueError(f"APK digest mismatch for {entry['id']}")
-    found = releases.apk_metadata(apk, build_tools)
+    found = releases.apk_metadata(apk, build_tools, min_sdk=entry["minSdk"])
     if any(found[field] != entry[field] for field in
            ("id", "versionCode", "versionName", "minSdk", "signerSha256")):
         raise ValueError(f"APK identity or version mismatch for {entry['id']}")
