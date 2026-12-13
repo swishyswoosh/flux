@@ -111,7 +111,9 @@ def public_der(path, *, private=False):
             raise ValueError("the public PEM must contain a single public key and no other material")
         der = openssl("pkey", "-pubin", "-pubout", "-outform", "DER", data=raw)
     if not (der.startswith(ML_DSA_87_HEADER) and len(der) == len(ML_DSA_87_HEADER) + 2592):
-        raise ValueError("expected an ML-DSA-87 public key")
+        modulus = openssl("rsa", "-pubin", "-inform", "DER", "-modulus", "-noout", data=der).strip()
+        if not re.fullmatch(rb"Modulus=[89A-F][0-9A-F]{1023}", modulus):
+            raise ValueError("expected an RSA-4096 or ML-DSA-87 feed key")
     return der
 
 
@@ -119,11 +121,14 @@ def sign_payload_bytes(key, payload):
     with tempfile.TemporaryDirectory() as temp:
         message = Path(temp) / "payload"
         message.write_bytes(payload)
+        if not public_der(key, private=True).startswith(ML_DSA_87_HEADER):
+            return openssl("dgst", "-sha256", "-sign", key, message)
         return openssl("pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", message)
 
 
 def verify_signature(der, signature, payload):
-    if len(signature) != 4627:
+    legacy = der.startswith(ML_DSA_87_HEADER)
+    if legacy and len(signature) != 4627:
         raise ValueError("invalid ML-DSA-87 signature length")
     with tempfile.TemporaryDirectory() as temp:
         public = Path(temp) / "key.der"
@@ -132,6 +137,9 @@ def verify_signature(der, signature, payload):
         sig.write_bytes(signature)
         message = Path(temp) / "payload"
         message.write_bytes(payload)
+        if not legacy:
+            openssl("dgst", "-sha256", "-keyform", "DER", "-verify", public, "-signature", sig, message)
+            return
         openssl("pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
                 "-inkey", public, "-sigfile", sig, "-in", message)
 
@@ -185,7 +193,7 @@ def verified(raw, public_key, schema=1):
     signature = decode64(envelope["signature"], "signature")
     verify_signature(public_der(public_key), signature, payload)
     doc = parse(payload)
-    if schema in (2, 3):
+    if schema in (2, 3, 4):
         if type(doc["schema"]) is not int or doc["schema"] != schema:
             raise ValueError("unexpected listing catalog schema")
         plain = []
@@ -195,7 +203,17 @@ def verified(raw, public_key, schema=1):
                 terms = entry.pop("keywords")
                 if not isinstance(terms, str) or not terms.strip():
                     raise ValueError("invalid keywords")
-            if schema == 3:
+            patch_fields = {"installSha256", "signingBlock", "publisherSigner", "sourceMinSdk"}
+            if schema == 4 and patch_fields.intersection(entry):
+                if not patch_fields <= entry.keys() or not entry.get("developerKey"):
+                    raise ValueError("incomplete installation patch")
+                for field in ("installSha256", "publisherSigner"):
+                    if not re.fullmatch("[0-9a-f]{64}", entry.pop(field)):
+                        raise ValueError("invalid installation digest")
+                if not 32 <= len(decode64(entry.pop("signingBlock"), "signing block")) <= 128 * 1024:
+                    raise ValueError("invalid installation block size")
+                integer(entry.pop("sourceMinSdk"), INT_MAX, "source minimum SDK")
+            if schema >= 3:
                 category = entry.pop("category", None)
                 if not isinstance(category, str) or not category.strip():
                     raise ValueError("invalid category")

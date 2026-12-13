@@ -68,6 +68,7 @@ jobs:
           python3 tools/releases.py discover --build-tools "$tools" "${args[@]}"
 
   sign:
+    environment: flux-signing
     needs: discover
     if: needs.discover.outputs.payload != '' || needs.discover.outputs.signed_catalog != ''
     runs-on: ubuntu-26.04
@@ -77,11 +78,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: mkdir "$RUNNER_TEMP/feed"
+      - name: Prepare the Flux signing keystore
+        env:
+          FLUX_KEYSTORE: ${{ secrets.FLUX_INSTALL_KEYSTORE }}
+        run: |
+          mkdir "$RUNNER_TEMP/feed"
+          umask 077
+          printf '%s' "$FLUX_KEYSTORE" | base64 --decode > "$RUNNER_TEMP/flux.p12"
       - if: needs.discover.outputs.payload != ''
         env:
           CATALOG_PAYLOAD: ${{ needs.discover.outputs.payload }}
-          CATALOG_SIGNING_KEY: ${{ secrets.FLUX_FEED_ML_DSA_87_KEY }}
+          PATCH_STORE_PASSWORD: ${{ secrets.FLUX_INSTALL_PASSWORD }}
+          PATCH_ALIAS: ${{ vars.FLUX_INSTALL_ALIAS }}
           CATALOG_BOOTSTRAP: ${{ inputs.bootstrap_catalog }}
           INITIALIZE: ${{ inputs.initialize }}
         run: |
@@ -94,11 +102,30 @@ jobs:
         run: printf '%s' "$SIGNED_CATALOG" | base64 --decode > "$RUNNER_TEMP/feed/catalog.json"
       - env:
           CATALOG_PAYLOAD: ${{ needs.discover.outputs.self_payload }}
-          CATALOG_SIGNING_KEY: ${{ secrets.FLUX_FEED_ML_DSA_87_KEY }}
+          PATCH_STORE_PASSWORD: ${{ secrets.FLUX_INSTALL_PASSWORD }}
+          PATCH_ALIAS: ${{ vars.FLUX_INSTALL_ALIAS }}
         run: python3 tools/releases.py sign --self-update --out "$RUNNER_TEMP/feed/flux-update.json"
       - env:
-          CATALOG_SIGNING_KEY: ${{ secrets.FLUX_FEED_ML_DSA_87_KEY }}
+          PATCH_STORE_PASSWORD: ${{ secrets.FLUX_INSTALL_PASSWORD }}
+          PATCH_ALIAS: ${{ vars.FLUX_INSTALL_ALIAS }}
         run: python3 tools/releases.py search-catalog "$RUNNER_TEMP/feed"
+      - name: Install Android signing tools
+        run: |
+          if [ ! -x "$ANDROID_HOME/build-tools/37.0.0/apksigner" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;37.0.0"
+          fi
+      - name: Prepare Android installation signatures
+        env:
+          PATCH_STORE_PASSWORD: ${{ secrets.FLUX_INSTALL_PASSWORD }}
+          PATCH_ALIAS: ${{ vars.FLUX_INSTALL_ALIAS }}
+        run: python3 tools/install_catalog.py "$RUNNER_TEMP/feed" --build-tools "$ANDROID_HOME/build-tools/37.0.0"
+      - name: Remove the temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/flux.p12"
+      - name: Preserve the update for existing Flux installations
+        env:
+          LEGACY_FEED_KEY: ${{ secrets.FLUX_FEED_ML_DSA_87_KEY }}
+        run: python3 tools/legacy_update.py bridge "$RUNNER_TEMP/feed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-feeds
@@ -148,8 +175,12 @@ jobs:
       - name: Publish signed feeds for the ML-DSA-87 publisher
         run: |
           cd "$RUNNER_TEMP/feed"
-          mkdir -p feeds/ml-dsa-87
-          cp catalog.json flux-update.json feeds/ml-dsa-87/
+          mkdir -p feeds/current feeds/ml-dsa-87
+          cp catalog*.json flux-update.json feeds/current/
+          cp -R icons feeds/current/
+          mv legacy-update.json flux-update.json
+          cp flux-update.json feeds/ml-dsa-87/
+          python3 "$GITHUB_WORKSPACE/tools/legacy_update.py" catalogs .
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: ${{ runner.temp }}/feed

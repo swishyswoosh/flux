@@ -137,7 +137,7 @@ def exact_asset(url, releases):
     raise ValueError(f"approved release asset missing: {url}")
 
 
-def inspect_asset(url, asset, tools):
+def inspect_asset(url, asset, tools, *, source_floor=None):
     with tempfile.TemporaryDirectory() as directory:
         apk = Path(directory) / "release.apk"
         subprocess.run(["curl", "--disable", "--fail", "--silent", "--show-error", "--location", "--retry", "2",
@@ -145,7 +145,13 @@ def inspect_asset(url, asset, tools):
                         "--max-filesize", str(MAX_APK), "--output", str(apk), url], check=True)
         if apk.stat().st_size != asset["size"]:
             raise ValueError("truncated APK download")
-        found = apk_metadata(apk, tools)
+        try:
+            found = apk_metadata(apk, tools)
+        except subprocess.CalledProcessError as failure:
+            # A prior release may require a newer verifier than its manifest minimum.
+            if source_floor is None or Path(failure.cmd[0]).name != "apksigner":
+                raise
+            found = apk_metadata(apk, tools, min_sdk=source_floor)
     if asset.get("digest") and "sha256:" + found["sha256"] != asset["digest"]:
         raise ValueError("APK digest differs from GitHub")
     return found
@@ -241,7 +247,7 @@ def update_entry(seed, previous, releases, tools):
             raise ValueError("a new release requires a GitHub SHA-256 asset digest")
         if url == previous["url"] and expected == "sha256:" + previous["sha256"]:
             continue
-        found = inspect_asset(url, asset, tools)
+        found = inspect_asset(url, asset, tools, source_floor=previous["minSdk"])
         if (found["id"] != seed["id"] or found["signerSha256"] != seed["signerSha256"]
                 or any(found[k] != value for k, value in versions.items())):
             raise ValueError(f"unexpected APK identity for {url}")
@@ -290,7 +296,12 @@ def published_catalog(public, initialize):
     bootstrap = {"schema": 1, "revision": 0, "apps": []}
     if initialize and os.environ.get("CATALOG_BOOTSTRAP"):
         bootstrap = catalog.verified(os.environ["CATALOG_BOOTSTRAP"].encode("utf-8"), public)
-    return baseline(url, public, bootstrap, initialize)
+    live, raw = baseline(url, public, bootstrap, True)
+    if raw is None and not (initialize and os.environ.get("CATALOG_BOOTSTRAP")):
+        # Carry forward the verified releases on the first deployment under the new pin.
+        old_url = url.replace("/feeds/current/", "/feeds/ml-dsa-87/")
+        live, _ = baseline(old_url, ROOT / "catalog/legacy.pub", bootstrap, False)
+    return live, raw
 
 
 def approved_sources(live):
@@ -360,10 +371,12 @@ def discover(args):
     live, live_envelope = published_catalog(public, args.initialize)
     sources = list(approved_sources(live))
     if args.self_only:
-        if live_envelope is None:
-            raise ValueError("expected a current signed app catalog")
         if {app["id"] for app in live["apps"]} != {source["id"] for source, _ in sources}:
             raise ValueError("live listing set differs from approved apps")
+        if live_envelope is None:
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                print("payload=" + catalog.b64(catalog.encode(live)), file=output)
+            return
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print("signed_catalog=" + catalog.b64(live_envelope), file=output)
         return
@@ -498,11 +511,10 @@ def sign(args):
                 asset = exact_asset(app["url"], [release])
                 if asset.get("digest") != "sha256:" + app["sha256"]:
                     raise ValueError("candidate checksum differs from approved release asset")
-    sign_payload(payload, public, args.out, os.environ.pop("CATALOG_SIGNING_KEY"))
+    sign_payload(payload, public, args.out)
 
 
 def search_catalog(args):
-    signing_key = os.environ.pop("CATALOG_SIGNING_KEY")
     public = ROOT / PUBLIC_KEY
     doc = catalog.verified(catalog.read_bounded(args.directory / "catalog.json"), public)
     listings = {app["id"]: listing_text(ROOT / "catalog/entries" / (app["id"] + ".md")) for app in doc["apps"]}
@@ -515,11 +527,11 @@ def search_catalog(args):
         if listing.keywords:
             app["keywords"] = listing.keywords
     sign_payload(catalog.encode({**doc, "schema": 2, "revision": revision}), public,
-                 args.directory / "catalog-search.json", signing_key, schema=2)
+                 args.directory / "catalog-search.json", schema=2)
     for app in doc["apps"]:
         app["category"] = listings[app["id"]].category
     sign_payload(catalog.encode({**doc, "schema": 3, "revision": revision + 1}), public,
-                 args.directory / "catalog-listings.json", signing_key, schema=3)
+                 args.directory / "catalog-listings.json", schema=3)
 
 
 def export_categories(args):
@@ -527,17 +539,31 @@ def export_categories(args):
     args.output.write_bytes(catalog.encode({p.stem: listing_text(p).category for p in paths}))
 
 
-def sign_payload(payload, public, out, signing_key, schema=1):
+def flux_keystore():
+    return Path(os.environ["RUNNER_TEMP"]) / "flux.p12"
+
+
+def sign_payload(payload, public, out, signing_key=None, schema=1):
+    if signing_key is None:
+        signing_key = os.environ.get("CATALOG_SIGNING_KEY")
+    if signing_key is None:
+        signature = subprocess.check_output(["java", Path(__file__).with_name("SignFeed.java"), flux_keystore()],
+                                            input=payload)
+    else:
+        signature = legacy_signature(payload, public, signing_key)
+    envelope = catalog.encode({"payload": catalog.b64(payload), "signature": catalog.b64(signature)})
+    catalog.verified(envelope, public, schema=schema)
+    catalog.write_output(out, envelope)
+
+
+def legacy_signature(payload, public, signing_key):
     with tempfile.TemporaryDirectory() as directory:
         key = Path(directory) / "catalog.key"
         key.write_text(signing_key)
         key.chmod(0o600)
         if catalog.public_der(key, private=True) != catalog.public_der(public):
             raise ValueError("catalog signing key differs from the pinned public key")
-        signature = catalog.sign_payload_bytes(key, payload)
-    envelope = catalog.encode({"payload": catalog.b64(payload), "signature": catalog.b64(signature)})
-    catalog.verified(envelope, public, schema=schema)
-    catalog.write_output(out, envelope)
+        return catalog.sign_payload_bytes(key, payload)
 
 
 if __name__ == "__main__":
