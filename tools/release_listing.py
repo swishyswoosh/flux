@@ -1,4 +1,5 @@
 """Collect storefront material from the source revision of a catalog APK."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -52,7 +53,16 @@ def collect(app, directory, read=fetch, *, listing_screenshots=()):
                       and Path(path).suffix.lower() in (".png", ".jpg", ".jpeg"))
     for path in (() if listing_screenshots else pictures):
         ext = Path(path).suffix.lower()
-        data = blob(path, 8 * 1024 * 1024)
+        limit = 8 * 1024 * 1024
+        data = blob(path, limit)
+        pointer = re.fullmatch(rb"version https://git-lfs.github.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize ([1-9][0-9]{0,9})\n", data)
+        if pointer:
+            size = int(pointer[2])
+            if size > limit:
+                raise ValueError("Release screenshot exceeds size limit")
+            data = read(f"https://media.githubusercontent.com/media/{owner}/{repo}/{commit}/{quote(path)}", size)
+            if len(data) != size or hashlib.sha256(data).hexdigest().encode() != pointer[1]:
+                raise ValueError("Screenshot differs from release LFS pointer")
         if not data.startswith(b"\x89PNG\r\n\x1a\n" if ext == ".png" else b"\xff\xd8\xff"):
             raise ValueError("Invalid screenshot format")
         name = f"screen-{len(shots) + 1}{ext}"
