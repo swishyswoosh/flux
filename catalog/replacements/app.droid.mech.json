@@ -7,6 +7,5 @@
   "sha256": "5cb510698c7de7f4c65dfd77337d61c6e349c71ec359226d015c359e6d71af84",
   "signerSha256": "413e0afad444857d18bc95ce45b54b96b707277b57fa17bdcdbbc1cd0d02fe2e",
   "minSdk": 37,
-  "signatureSha256": "033e9b6fcad2a5d56b5b6642647ccadf9c04e45c98fc7cbe831fb16c7a43bdaa",
   "developerKeySha256": "63e091bed697d25d2389e156e5062e934fa84bd8c1a17ecc977f73c6b4f8d29c"
 }

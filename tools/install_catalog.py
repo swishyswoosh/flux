@@ -23,19 +23,17 @@ def fetch(url, path, limit):
                     "--max-filesize", str(limit), "--output", path, url], check=True)
 
 
-def prepare(entry, source, signature, work, tools, store, alias, fingerprint):
+def prepare(entry, source, work, tools, store, alias, fingerprint):
     if entry["id"] not in PACKAGES:
         raise ValueError("package outside publisher signing scope")
-    key = work / "developer.der"
-    key.write_bytes(catalog.decode64(catalog.developer_key(entry["developerKey"]), "developer key"))
     with source.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != entry["sha256"]:
             raise ValueError("source checksum differs from signed catalog")
-    catalog.openssl("pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey", key,
-                    "-sigfile", signature, "-in", source)
     original = releases.apk_metadata(source, tools, min_sdk=entry["minSdk"])
     if any(original[k] != entry[k] for k in original):
         raise ValueError("source APK differs from signed catalog")
+    if original["signerSha256"] == fingerprint:
+        return entry
     manifest = subprocess.check_output([tools / "aapt2", "dump", "xmltree", source,
                                         "--file", "AndroidManifest.xml"], text=True)
     if "android:sharedUserId" in manifest or "0x0101000b" in manifest:
@@ -83,18 +81,20 @@ def publish(args):
             if entry["id"] not in PACKAGES:
                 continue
             previous = prior_apps.get(entry["id"])
-            if previous and previous.get("publisherSigner") != fingerprint:
+            if previous and "publisherSigner" in previous and previous["publisherSigner"] != fingerprint:
                 raise ValueError("installation certificate rotation requires explicit migration")
-            if (previous and previous["sourceMinSdk"] == entry["minSdk"]
+            if (previous and previous.get("sourceMinSdk", previous["minSdk"]) == entry["minSdk"]
                     and all(previous[k] == entry[k] for k in
-                            ("sha256", "url", "versionName", "versionCode", "signerSha256", "developerKey"))):
-                doc["apps"][i] = {**entry, **{k: previous[k] for k in
-                                 ("sourceMinSdk", "minSdk", "signingBlock", "publisherSigner", "installSha256")}}
-                continue
-            source, sig = work / "source.apk", work / "source.sig"
+                            ("sha256", "url", "versionName", "versionCode", "signerSha256"))):
+                if "signingBlock" in previous:
+                    doc["apps"][i] = {**entry, **{k: previous[k] for k in
+                                     ("sourceMinSdk", "minSdk", "signingBlock", "publisherSigner", "installSha256")}}
+                    continue
+                if entry["signerSha256"] == fingerprint:
+                    continue
+            source = work / "source.apk"
             fetch(entry["url"], source, releases.MAX_APK)
-            fetch(entry["url"] + ".sig", sig, 65536)
-            doc["apps"][i] = prepare(entry, source, sig, work, args.build_tools, store,
+            doc["apps"][i] = prepare(entry, source, work, args.build_tools, store,
                                      os.environ["PATCH_ALIAS"], fingerprint)
     doc.update(schema=4, revision=max(doc["revision"] + 1, prior["revision"] + 1))
     releases.sign_payload(catalog.encode(doc), public, args.directory / FEED,

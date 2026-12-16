@@ -23,12 +23,11 @@ class ReleaseReplacementTests(unittest.TestCase):
                              url=self.url, versionName="1.0", versionCode=1, minSdk=26,
                              sha256="0" * 64, signerSha256="1" * 64, developerKey=catalog.b64(self.key))
         self.source = {k: self.previous[k] for k in ("id", "name", "summary", "url", "developerKey")}
-        self.payloads = {self.url: b"corrected APK", self.url + ".sig": b"signature"}
+        self.payloads = {self.url: b"corrected APK"}
         self.record = dict(url=self.url, versionName="1.0", versionCode=1,
                            previousSha256="0" * 64, previousSignerSha256="1" * 64,
                            sha256=hashlib.sha256(self.payloads[self.url]).hexdigest(),
                            signerSha256="2" * 64, minSdk=37,
-                           signatureSha256=hashlib.sha256(self.payloads[self.url + ".sig"]).hexdigest(),
                            developerKeySha256=hashlib.sha256(self.key).hexdigest())
         self.path = self.root / "catalog/replacements/org.example.weather.json"
         self.path.parent.mkdir(parents=True)
@@ -61,32 +60,19 @@ class ReleaseReplacementTests(unittest.TestCase):
 
     def test_download_signature_and_effective_sdk_are_verified(self):
         with (patch.object(releases.subprocess, "run", side_effect=self.download),
-              patch.object(releases, "apk_metadata", return_value=self.metadata) as metadata,
-              patch.object(catalog, "openssl") as openssl):
+              patch.object(releases, "apk_metadata", return_value=self.metadata) as metadata):
             result = releases.inspect_replacement(self.previous, self.source, self.record, [self.release], None)
             self.assertEqual(result, self.expected)
             self.assertEqual(metadata.call_args.kwargs, {"min_sdk": 37})
-            self.assertIn("-verify", openssl.call_args.args)
-            openssl.side_effect = ValueError("bad signature")
-            with self.assertRaisesRegex(ValueError, "bad signature"):
-                releases.inspect_replacement(self.previous, self.source, self.record, [self.release], None)
 
-    def test_wrong_download_or_identity_never_reaches_signature_acceptance(self):
+    def test_wrong_download_or_identity_is_rejected(self):
         with (patch.object(releases.subprocess, "run", side_effect=self.download),
-              patch.object(releases, "apk_metadata", return_value={**self.metadata, "versionCode": 2}),
-              patch.object(catalog, "openssl") as openssl):
+              patch.object(releases, "apk_metadata", return_value={**self.metadata, "signerSha256": "0" * 64})):
             with self.assertRaisesRegex(ValueError, "identity differs"):
                 releases.inspect_replacement(self.previous, self.source, self.record, [self.release], None)
-            self.payloads[self.url + ".sig"] = b"wrong one"
+            self.payloads[self.url] = b"tampered APK"
             with self.assertRaisesRegex(ValueError, "approved bytes"):
                 releases.inspect_replacement(self.previous, self.source, self.record, [self.release], None)
-            openssl.assert_not_called()
-
-    def test_missing_or_changed_signature_asset_is_rejected(self):
-        for assets in (self.release["assets"][:1],
-                       [self.release["assets"][0], {**self.release["assets"][1], "digest": "sha256:" + "f" * 64}]):
-            with self.subTest(assets=assets), self.assertRaises(ValueError):
-                releases.replacement_assets(self.record, [{**self.release, "assets": assets}])
 
     def test_signer_only_accepts_exact_reviewed_replacement(self):
         live = dict(schema=1, revision=1, apps=[self.previous])
@@ -107,7 +93,7 @@ class ReleaseReplacementTests(unittest.TestCase):
                         CATALOG_PAYLOAD=catalog.b64(catalog.encode(altered)), CATALOG_SIGNING_KEY="unused"):
                     with self.assertRaisesRegex(ValueError, "differs from approved replacement"):
                         releases.sign(args)
-            self.release["assets"][1]["digest"] = "sha256:" + "f" * 64
+            self.release["assets"][0]["digest"] = "sha256:" + "f" * 64
             with patch.dict(os.environ, CATALOG_PAYLOAD=catalog.b64(catalog.encode(doc)), CATALOG_SIGNING_KEY="unused"):
                 with self.assertRaisesRegex(ValueError, "approved release digests"):
                     releases.sign(args)

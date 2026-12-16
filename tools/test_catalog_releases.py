@@ -78,14 +78,15 @@ class CatalogReleaseTests(unittest.TestCase):
             private, public = root / "feed.key", root / "feed.pub"
             catalog.openssl("genpkey", "-algorithm", "ML-DSA-87", "-out", private)
             public.write_bytes(catalog.openssl("pkey", "-in", private, "-pubout"))
-            names = ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
+            names = ["RSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
             names.extend(f"SLH-DSA-{h}-{v}" for h in ("SHA2", "SHAKE")
                          for v in ("128s", "128f", "192s", "192f", "256s", "256f"))
             entries = []
             for index, name in enumerate(names):
                 with self.subTest(algorithm=name):
                     developer = root / "developer.key"
-                    catalog.openssl("genpkey", "-algorithm", name, "-out", developer)
+                    options = ["-quiet", "-pkeyopt", "rsa_keygen_bits:4096"] if name == "RSA" else []
+                    catalog.openssl("genpkey", "-algorithm", name, *options, "-out", developer)
                     key = catalog.b64(catalog.openssl("pkey", "-in", developer, "-pubout", "-outform", "DER"))
                     source = root / "weather.md"
                     source.write_text(f"# Weather\n\nForecast.\n\nAPK: {self.url('1.0')}\nCategory: Weather\nDeveloper key: {key}\n")
@@ -95,6 +96,19 @@ class CatalogReleaseTests(unittest.TestCase):
             output = root / "catalog.json"
             releases.sign_payload(payload, public, output, private.read_text())
             self.assertEqual(catalog.verified(output.read_bytes(), public)["apps"], entries)
+
+    def test_signer_change_requires_the_enrolled_upgrade(self):
+        entry = dict(self.previous, url=self.url("0.4.4"), versionName="0.4.4", versionCode=8,
+                     developerKey="new key", signerSha256="2" * 64, sha256="3" * 64)
+        source = dict(entry, signerChangeSha256=entry["sha256"])
+        self.assertTrue(releases.changing_signer(self.previous, source))
+        releases.check_signer_change(self.previous, source, entry)
+        self.assertFalse(releases.changing_signer(entry, source))
+        for change in (dict(sha256=self.previous["sha256"]), dict(versionCode=7),
+                       dict(developerKey="other key"), dict(url=self.previous["url"]),
+                       dict(versionName="2"), dict(id="other.package")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                releases.check_signer_change(self.previous, source, dict(entry, **change))
 
     def test_category_edit_reaches_signed_feed_snapshot_and_page(self):
         with tempfile.TemporaryDirectory() as tmp:

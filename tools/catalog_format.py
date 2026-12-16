@@ -178,11 +178,22 @@ _DEVELOPER_KEY_PREFIXES = tuple(
 )
 
 
+RSA_ALGORITHM_ID = bytes.fromhex("300d06092a864886f70d0101010500")
+
+
 def developer_key(value):
     der = decode64(value, "developer key")
-    if not any(len(der) == len(prefix) + size and der.startswith(prefix)
-               for prefix, size in _DEVELOPER_KEY_PREFIXES):
-        raise ValueError("Expected an ML-DSA or SLH-DSA developer public key")
+    if any(len(der) == len(prefix) + size and der.startswith(prefix)
+           for prefix, size in _DEVELOPER_KEY_PREFIXES):
+        return value
+    # A 4096-bit SPKI has a four-byte outer sequence header.
+    if der[4:19] != RSA_ALGORITHM_ID:
+        raise ValueError("Unsupported developer key algorithm")
+    canonical = openssl("pkey", "-pubin", "-inform", "DER", "-pubout", "-outform", "DER", data=der)
+    modulus = openssl("rsa", "-pubin", "-inform", "DER", "-modulus", "-noout", data=der).strip()
+    if (canonical != der
+            or not re.fullmatch(rb"Modulus=[89A-F][0-9A-F]{1023}", modulus)):
+        raise ValueError("Expected an RSA-4096, ML-DSA or SLH-DSA developer public key")
     return value
 
 
@@ -205,7 +216,7 @@ def verified(raw, public_key, schema=1):
                     raise ValueError("invalid keywords")
             patch_fields = {"installSha256", "signingBlock", "publisherSigner", "sourceMinSdk"}
             if schema == 4 and patch_fields.intersection(entry):
-                if not patch_fields <= entry.keys() or not entry.get("developerKey"):
+                if not patch_fields <= entry.keys():
                     raise ValueError("incomplete installation patch")
                 for field in ("installSha256", "publisherSigner"):
                     if not re.fullmatch("[0-9a-f]{64}", entry.pop(field)):
